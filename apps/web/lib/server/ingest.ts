@@ -104,6 +104,9 @@ export async function ingestMatch(params: Record<string, unknown>, opts: { skipH
       if (gameId && rows.box_skater.length) {
         const [prev] = await sql<{ src: string | null }>("select external->>'boxScoreSource' as src from game where id = $1", [gameId]);
         if (prev?.src === "s3") {
+          // Replacing the game without its shots would lose the ones already stored.
+          if (!shots) throw new Error("shot feed not available");
+          if (!rows.game_event.some((e) => e.type === "shot")) throw new Error("shot feed is empty");
           replaced = (
             await sql<{ id: string }>(
               "select player_id as id from box_skater where game_id = $1 union select player_id from box_goalie where game_id = $1",
