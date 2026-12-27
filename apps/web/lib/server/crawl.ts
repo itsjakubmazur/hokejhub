@@ -9,6 +9,9 @@ const PAUSE_MS = 2000;
 const MAX_ATTEMPTS = 5;
 const USER_AGENT = "HokejHub/0.1 (personal, non-commercial)";
 
+/** Games `completeFromPages` already took in this process. */
+const completed = new Set<string>();
+
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 /**
@@ -59,6 +62,25 @@ export async function runCrawl(budgetMs: number) {
      )`,
     [season],
   ).catch((e) => console.error("[crawl] season refresh", e));
+
+  // Players of the running season without a profile: those never queued (they came with an S3 box
+  // score) are, and those that failed only because hokej.cz refused get another go.
+  await sql(
+    `insert into crawl_job (key, kind, params, priority)
+     select 'hcz:player:' || substr(p.id, 5), 'player', jsonb_build_object('id', substr(p.id, 5)::bigint), 120
+     from player p where p.id ~ '^hcz-[0-9]+$' and p.height_cm is null and p.birth_date is null
+       and exists (select 1 from game g join box_skater b on b.game_id = g.id
+                   where b.player_id = p.id and g.league_id = 'cz-elh' and g.season = $1
+                   union all
+                   select 1 from game g join box_goalie b on b.game_id = g.id
+                   where b.player_id = p.id and g.league_id = 'cz-elh' and g.season = $1)
+     on conflict (key) do nothing`,
+    [season],
+  ).catch((e) => console.error("[crawl] missing profiles", e));
+  await sql(
+    `update crawl_job set status = 'pending', attempts = 0, next_at = now(), updated_at = now()
+     where kind = 'player' and status = 'failed' and last_error ~ 'HTTP (403|429|5..)' and updated_at < now() - interval '1 day'`,
+  ).catch((e) => console.error("[crawl] refused profiles", e));
 
   // Jobs stuck in "running" (a crashed invocation) go back to the queue after 10 minutes.
   await db
@@ -149,7 +171,40 @@ export async function runCrawl(budgetMs: number) {
     await sleep(PAUSE_MS);
   }
 
+  if (!blocked) blocked = await completeFromPages(started + budgetMs - PAUSE_MS - 18_000, log);
+
   // Precomputed statistics follow the writes: players of the games just stored, then Elo.
   const stats = log.some((l) => l.ok) ? await refreshAfterIngest().catch((e) => ({ error: e instanceof Error ? e.message : String(e) })) : null;
   return { processed: log.length, recrawled: recrawl[0]?.n ?? 0, ms: Date.now() - started, stats, log, blocked };
+}
+
+/**
+ * This season's games stored from the S3 files, read again from their match page, which has what
+ * the files lack: every penalty, power-play and short-handed time, attendance, venue. hokej.cz
+ * lets some runs through and refuses others, so this goes on only while it answers and stops at
+ * the first refusal (returned); what is left waits for the next run.
+ */
+async function completeFromPages(until: number, log: { key: string; ok: boolean; info: string }[]): Promise<string | null> {
+  const games = await sql<{ id: string; params: Record<string, unknown> }>(
+    `select g.id, j.params from game g join crawl_job j on j.kind = 'match' and j.key = 'hcz:match:' || substr(g.id, 5)
+     where g.league_id = 'cz-elh' and g.status = 'final' and g.external->>'boxScoreSource' = 's3'
+       and g.start_at > now() - interval '300 days' and g.start_at < now() - interval '6 hours'
+     order by g.start_at desc`,
+  );
+  for (const g of games) {
+    if (Date.now() > until) break;
+    if (completed.has(g.id)) continue;
+    completed.add(g.id);
+    const key = `complete:${g.id}`;
+    try {
+      await ingestMatch(g.params, { htmlOnly: true });
+      log.push({ key, ok: true, info: "match page" });
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : String(e);
+      log.push({ key, ok: false, info: msg });
+      if (isUnavailable(msg)) return msg;
+    }
+    await sleep(PAUSE_MS);
+  }
+  return null;
 }

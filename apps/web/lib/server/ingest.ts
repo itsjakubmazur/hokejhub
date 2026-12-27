@@ -80,9 +80,10 @@ export interface MatchIngest {
 /**
  * Stores one extraliga game: from its hokej.cz match page (and shot feed) when hokej.cz answers,
  * otherwise from the S3 files hokej.cz's own pages load (`ingestMatchFromS3`). `skipHtml` goes
- * straight to S3 — for a run that already saw hokej.cz refuse it.
+ * straight to S3 — for a run that already saw hokej.cz refuse it; `htmlOnly` throws instead of
+ * falling back, for a game that has the S3 version already.
  */
-export async function ingestMatch(params: Record<string, unknown>, opts: { skipHtml?: boolean } = {}): Promise<MatchIngest> {
+export async function ingestMatch(params: Record<string, unknown>, opts: { skipHtml?: boolean; htmlOnly?: boolean } = {}): Promise<MatchIngest> {
   let htmlError = "hokej.cz refused an earlier page";
   if (!opts.skipHtml) {
     const res = await fetch(new URL(jobPath({ kind: "match", params }), ORIGIN), {
@@ -99,15 +100,32 @@ export async function ingestMatch(params: Record<string, unknown>, opts: { skipH
       // The page is the authority: a box score stored from S3 goes (its rows may sit under other
       // player ids or event numbers); the game row's `external` is rewritten without the mark.
       const gameId = rows.game[0]?.id as string | undefined;
+      let replaced: string[] = [];
       if (gameId && rows.box_skater.length) {
         const [prev] = await sql<{ src: string | null }>("select external->>'boxScoreSource' as src from game where id = $1", [gameId]);
-        if (prev?.src === "s3") await clearGameDetail(gameId);
+        if (prev?.src === "s3") {
+          // Replacing the game without its shots would lose the ones already stored.
+          if (!shots) throw new Error("shot feed not available");
+          if (!rows.game_event.some((e) => e.type === "shot")) throw new Error("shot feed is empty");
+          replaced = (
+            await sql<{ id: string }>(
+              "select player_id as id from box_skater where game_id = $1 union select player_id from box_goalie where game_id = $1",
+              [gameId],
+            )
+          ).map((r) => r.id);
+          await clearGameDetail(gameId);
+        }
       }
       await writeRows(rows);
+      // Players the S3 version knew under a name-based id are gone from the game: their season
+      // statistics are not refreshed with it, so do it here.
+      const now = new Set([...rows.box_skater, ...rows.box_goalie].map((r) => String(r.player_id)));
+      const gone = replaced.filter((id) => !now.has(id));
+      if (gone.length) await sql("select refresh_player_stats($1::text[])", [gone]);
       await enqueue(jobs);
       return { final: rows.game.some((g) => g.status === "final"), source: "html", jobs: jobs.length };
     }
-    if (!isUnavailable(htmlError)) throw new Error(htmlError);
+    if (opts.htmlOnly || !isUnavailable(htmlError)) throw new Error(htmlError);
   }
   return { ...(await ingestMatchFromS3(Number(params.id))), htmlError };
 }

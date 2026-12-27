@@ -105,6 +105,11 @@ async function crawl(minutes: number) {
   // Whatever is still not final although played: at least its result, from the live feed.
   log("results from the live feed", await catchUpResultsFromFeed().catch((e) => ({ error: String(e) })));
   await report().catch(() => 0);
+  const [s3] = await sql<{ n: number }>(
+    `select count(*)::int as n from game where league_id = 'cz-elh' and status = 'final'
+       and external->>'boxScoreSource' = 's3' and start_at > now() - interval '300 days'`,
+  );
+  log("games waiting for their full match page (penalties, PP/SH time, attendance)", s3?.n ?? 0);
   if (failed) log(`${failed} pages failed this run, they stay in the queue`);
   // Red only when the data really falls behind, whichever source is to blame. hokej.cz refusing
   // this runner is the normal state, not a failure: the live feed and the S3 files carry the season.
