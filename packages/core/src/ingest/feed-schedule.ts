@@ -72,3 +72,46 @@ export function feedScheduleRow({ game: g, clubs, teams, regularTeams }: FeedSch
     job: job.match(hczId, { season, phase }),
   };
 }
+
+/** A stored extraliga game, as the schedule check needs it. */
+export interface StoredGame {
+  id: string;
+  startAt: string;
+  status: string;
+}
+
+export interface ScheduleChange {
+  id: string;
+  startAt: string;
+  status: string;
+  onlajnyId: number | null;
+}
+
+/** The feed moves a game's time to the actual face-off; such minutes are not a new date. */
+const MOVED_MS = 10 * 60_000;
+
+/**
+ * Stored games whose date or time the feed gives differently (rescheduled), or that were postponed
+ * or put back on. The per-game S3 files are found through the feed of the game's day, so a stale
+ * date would keep its box score out for good. A postponed game keeps its old date until the feed
+ * has a new one.
+ */
+export function scheduleChanges(stored: StoredGame[], feed: Game[]): ScheduleChange[] {
+  const byId = new Map(feed.filter((g) => g.external.hokejczId).map((g) => [`hcz-${g.external.hokejczId}`, g]));
+  const out: ScheduleChange[] = [];
+  for (const s of stored) {
+    const g = byId.get(s.id);
+    if (!g) continue;
+    const off = g.status === "postponed" || g.status === "cancelled";
+    const moved = !off && Math.abs(Date.parse(g.startAt) - Date.parse(s.startAt)) > MOVED_MS;
+    // Results are stored elsewhere: here a game only goes on or off the schedule.
+    let status = s.status;
+    if (s.status !== "final") {
+      if (off) status = g.status;
+      else if (s.status === "postponed" || s.status === "cancelled") status = "scheduled";
+    }
+    if (!moved && status === s.status) continue;
+    out.push({ id: s.id, startAt: moved ? g.startAt : s.startAt, status, onlajnyId: g.external.onlajnyId ?? null });
+  }
+  return out;
+}

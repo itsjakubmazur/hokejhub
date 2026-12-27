@@ -101,3 +101,21 @@ describe("eSports scoreboard (alt variant)", () => {
     expect(games[0]!.home.hokejczClubId).toBe(11);
   });
 });
+
+describe("eSports scoreboard with malformed games", () => {
+  type Board = Record<string, { league_name: string; matches: Record<string, unknown>[] }>;
+  const broken = (m: Record<string, unknown>) => ({ ...m, onlajny_id: null });
+
+  it("leaves out a game without an onlajny id, keeps the rest of the day", () => {
+    const board = structuredClone(alt) as unknown as Board;
+    const first = Object.values(board)[0]!.matches[0]!;
+    const json = { ...board, "130": { league_name: "Česká para hokejová liga", matches: [broken(first)] } };
+    expect(parseScoreboardAlt(json)).toEqual(parseScoreboardAlt(alt));
+  });
+
+  it("fails when no game is readable", () => {
+    const board = structuredClone(alt) as unknown as Board;
+    for (const l of Object.values(board)) l.matches = l.matches.map(broken);
+    expect(() => parseScoreboardAlt(board)).toThrow(/no game of the feed is readable/);
+  });
+});
