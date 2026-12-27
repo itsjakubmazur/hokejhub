@@ -640,9 +640,10 @@ export interface HokejczPlayerProfile {
   clubName: string | null;
 }
 
-export function parseHokejczPlayer(html: string, id: number): HokejczPlayerProfile {
-  const root = parse(html);
-  const info = root.querySelector(".person-info") ?? root;
+/** Null when the page is no profile: hokej.cz sends unknown players to its home page. */
+export function parseHokejczPlayer(html: string, id: number): HokejczPlayerProfile | null {
+  const info = parse(html).querySelector(".person-info");
+  if (!info) return null;
   const img = info.querySelector(".person-info__image img")?.getAttribute("src") ?? null;
   const data: Record<string, string> = {};
   for (const d of info.querySelectorAll(".person-info__data")) {

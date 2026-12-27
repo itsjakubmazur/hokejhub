@@ -117,6 +117,7 @@ export async function ingestMatch(params: Record<string, unknown>, opts: { skipH
         }
       }
       await writeRows(rows);
+      if (gameId) await dropStaleRows(gameId, rows);
       // Players the S3 version knew under a name-based id are gone from the game: their season
       // statistics are not refreshed with it, so do it here.
       const now = new Set([...rows.box_skater, ...rows.box_goalie].map((r) => String(r.player_id)));
@@ -128,6 +129,25 @@ export async function ingestMatch(params: Record<string, unknown>, opts: { skipH
     if (opts.htmlOnly || !isUnavailable(htmlError)) throw new Error(htmlError);
   }
   return { ...(await ingestMatchFromS3(Number(params.id))), htmlError };
+}
+
+/**
+ * What an earlier reading of the page left behind: events are numbered in page order, so a
+ * penalty added later shifts every shot and the old rows at the end stay as duplicates; a
+ * corrected line-up leaves a player who did not play. Only parts the new reading has are cleaned.
+ */
+async function dropStaleRows(gameId: string, rows: Rows) {
+  const shots = rows.game_event.filter((e) => e.type === "shot");
+  const others = rows.game_event.filter((e) => e.type !== "shot");
+  for (const [list, cond] of [[shots, "type = 'shot'"], [others, "type <> 'shot'"]] as const) {
+    if (list.length) await sql(`delete from game_event where game_id = $1 and ${cond} and seq <> all($2::int[])`, [gameId, list.map((e) => e.seq)]);
+  }
+  for (const table of ["box_skater", "box_goalie"] as const) {
+    const ids = rows[table].map((r) => String(r.player_id));
+    if (!ids.length) continue;
+    const gone = await sql<{ player_id: string }>(`delete from ${table} where game_id = $1 and player_id <> all($2::text[]) returning player_id`, [gameId, ids]);
+    if (gone.length) await sql("select refresh_player_stats($1::text[])", [gone.map((r) => r.player_id)]);
+  }
 }
 
 /** Events and box score of one game, before they are written again from another source. */
