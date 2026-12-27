@@ -42,25 +42,27 @@ async function fetchWithRetry(url: string, revalidate: number, accept = "applica
 /**
  * Fetches and parses JSON with Next's data cache. With `notFoundIsEmpty`, a 404 means "no data
  * for this key" (e.g. a day without games), not a failure. On failure it falls back to the last
- * good value seen by this server instance and reports the result as `stale`.
+ * good value seen by this server instance and reports the result as `stale`. `raw` keeps that
+ * value apart when the same file is also read through another parser.
  */
 export async function fetchJson<T>(
   url: string,
   parse: (json: unknown) => T,
-  opts: { revalidate: number; notFoundIsEmpty?: boolean; text?: boolean },
+  opts: { revalidate: number; notFoundIsEmpty?: boolean; text?: boolean; raw?: boolean },
 ): Promise<Fetched<T>> {
   const now = new Date().toISOString();
+  const key = opts.raw ? `raw:${url}` : url;
   try {
     const res = await fetchWithRetry(url, opts.revalidate, opts.text ? "text/html" : "application/json");
     if (res.status === 404 && opts.notFoundIsEmpty) return { data: null, state: "empty", fetchedAt: now };
     if (!res.ok) throw new HttpError(res.status);
     const data = parse(opts.text ? await res.text() : await res.json());
-    lastGood.set(url, { data, at: now });
+    lastGood.set(key, { data, at: now });
     return { data, state: "ok", fetchedAt: now };
   } catch (e) {
     const error = e instanceof Error ? e.message : String(e);
     console.error(`[fetch] ${url}: ${error}`);
-    const prev = lastGood.get(url);
+    const prev = lastGood.get(key);
     if (prev) return { data: prev.data as T, state: "stale", fetchedAt: prev.at, error };
     return { data: null, state: "error", fetchedAt: now, error };
   }

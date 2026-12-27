@@ -73,6 +73,8 @@ export interface S3MatchInput {
   online?: unknown;
   /** Players the database already has on these two teams (recent box scores). */
   known?: KnownPlayer[];
+  /** Seconds played so far, for a game still on: the time on ice of the only goalie used. */
+  playedSeconds?: number;
 }
 
 export interface S3MatchResult {
@@ -94,6 +96,44 @@ interface Entry {
   id: string;
   hokejczId: number | null;
 }
+
+/** Offence codes of the commentary, in the words hokej.cz uses. */
+const OFFENCE: Record<string, string> = {
+  PODR: "podrážení",
+  DRZP: "držení",
+  DRZH: "držení hole",
+  VYSH: "vysoká hůl",
+  SEK: "sekání",
+  HAK: "hákování",
+  NBR: "nedovolené bránění",
+  NBRB: "nedovolené bránění brankáři",
+  KROS: "krosček",
+  HRUB: "hrubost",
+  VRAZ: "vražení na hrazení",
+  NESP: "nesportovní chování",
+  PMH: "příliš mnoho hráčů na ledě",
+  NAP: "napadení",
+  ZHK: "nedovolený zásah do hlavy nebo krku",
+  LOK: "faul loktem",
+  KOL: "faul kolenem",
+  BTK: "bitka",
+  NROZ: "napadání rozhodčích",
+  ZLH: "zlomená hůl / hraní",
+  ZHVP: "zdržování hry / vystřelení nebo vyhození puku mimo hrací plochu",
+  ZHTV: "zdržování hry / neúspěšná trenérská výzva",
+  ZHPB: "zdržování hry / posunutá branka",
+  ZHVH: "zdržování hry / porušení postupu vhazování",
+  ZHZP: "zdržování hry / zašlapování puku",
+};
+
+/** "2", "2 HL" (bench), "20 OK" (game misconduct), "2+2", "4 2+2"; "TS" (penalty shot) is 0. */
+function penaltyMinutes(length: string): number {
+  const m = /^(\d+)((?:\+\d+)*)/.exec(length.trim());
+  return m ? [m[1]!, ...m[2]!.split("+").filter(Boolean)].reduce((n, x) => n + Number(x), 0) : 0;
+}
+
+/** One entry can hold several penalties: a list of details, one per penalised player. */
+const detailsOf = (c: Json): Json[] => arr(obj(c.details).detail).map(obj);
 
 const BENCH = { id: "hcz-n-hracska-lavice", name: "Hráčská lavice" };
 
@@ -243,7 +283,7 @@ export function processS3Match(input: S3MatchInput): S3MatchResult {
       prev = score;
     }
     // One code known → the other one is the other team.
-    const codes = new Set(timed.map((x) => str(attrs(obj(obj(x.c.details).detail).opponent).code)).filter(Boolean));
+    const codes = new Set(timed.flatMap((x) => detailsOf(x.c).map((d) => str(attrs(d.opponent).code))).filter(Boolean));
     for (const code of codes) {
       if (codeSide.has(code)) continue;
       const taken = [...codeSide.values()];
@@ -256,13 +296,14 @@ export function processS3Match(input: S3MatchInput): S3MatchResult {
   const learned = new Map<string, Entry>();
   for (const { c, a } of timed) {
     if (a.label !== "goal" && a.label !== "penalty") continue;
-    const detail = obj(obj(c.details).detail);
-    const side = codeSide.get(str(attrs(detail.opponent).code));
-    if (!side) continue;
-    for (const k of ["player1", "player2", "player3"]) {
-      const p = attrs(detail[k]);
-      const e = num(p.id) ? byName(side, str(p.firstname), str(p.surname) || str(p.name)) : null;
-      if (e) learned.set(`${side}:${num(p.id)}`, e);
+    for (const detail of detailsOf(c)) {
+      const side = codeSide.get(str(attrs(detail.opponent).code));
+      if (!side) continue;
+      for (const k of ["player1", "player2", "player3"]) {
+        const p = attrs(detail[k]);
+        const e = num(p.id) ? byName(side, str(p.firstname), str(p.surname) || str(p.name)) : null;
+        if (e) learned.set(`${side}:${num(p.id)}`, e);
+      }
     }
   }
   /** Players on ice for one team at a goal, as entries (unknown or ambiguous ones left out). */
@@ -303,84 +344,98 @@ export function processS3Match(input: S3MatchInput): S3MatchResult {
     const label = str(a.label);
     if (label !== "goal" && label !== "penalty") continue;
     if (elapsed >= 3900) continue; // shootout attempts are not goals of the game
-    const detail = obj(obj(c.details).detail);
-    const side = codeSide.get(str(attrs(detail.opponent).code));
-    if (!side) continue;
-    const named = (k: string) => {
-      const p = attrs(detail[k]);
-      return num(p.id) ? byName(side, str(p.firstname), str(p.surname) || str(p.name)) : null;
-    };
-    const period = periodOf(elapsed);
-    const base = { period, period_seconds: elapsed - (period - 1) * 1200, team_id: teamOf(side) };
-    if (label === "goal") {
-      const scorer = named("player1");
-      const assists = [named("player2"), named("player3")].filter((x): x is Entry => !!x);
-      const onField = obj(obj(c.details).on_field);
-      const listedOf = (s: Side) => {
-        for (const k of ["opponent1", "opponent2"]) {
-          const team = obj(onField[k]);
-          if (codeSide.get(str(attrs(team).code)) === s) return team;
+    const details = detailsOf(c);
+    for (const detail of details) {
+      const side = codeSide.get(str(attrs(detail.opponent).code));
+      if (!side) continue;
+      const named = (k: string) => {
+        const p = attrs(detail[k]);
+        return num(p.id) ? byName(side, str(p.firstname), str(p.surname) || str(p.name)) : null;
+      };
+      const period = periodOf(elapsed);
+      const base = { period, period_seconds: elapsed - (period - 1) * 1200, team_id: teamOf(side) };
+      if (label === "goal") {
+        const scorer = named("player1");
+        const assists = [named("player2"), named("player3")].filter((x): x is Entry => !!x);
+        const onField = obj(obj(c.details).on_field);
+        const listedOf = (s: Side) => {
+          for (const k of ["opponent1", "opponent2"]) {
+            const team = obj(onField[k]);
+            if (codeSide.get(str(attrs(team).code)) === s) return team;
+          }
+          return null;
+        };
+        // Counted from the lists as written (also players we could not match), goalie aside.
+        const count = (team: Json | null, s: Side) => {
+          const names = Object.keys(team ?? {})
+            .filter((k) => k.startsWith("player"))
+            .map((k) => attrs(team![k]))
+            .filter((p) => num(p.id))
+            .map((p) => normName(str(p.surname) || str(p.name)));
+          // No line-up file, or a goalie spelled differently there: he is the one who is no skater.
+          const skaters = skaterLines.filter((l) => l.e.side === s).map((l) => normName(l.e.surname));
+          const others = names.filter((n) => !skaters.some((k) => editDistance(k, n) <= 2));
+          const goalie = names.some((n) => goalieSurnames(s).has(n)) || (skaters.length > 0 && others.length === 1);
+          return { skaters: names.length - (goalie ? 1 : 0), goalie, any: names.length > 0 };
+        };
+        const plusTeam = listedOf(side);
+        const minusTeam = listedOf(other(side));
+        const plus = plusTeam ? onIceOf(side, plusTeam) : [];
+        const minus = minusTeam ? onIceOf(other(side), minusTeam) : [];
+        let situation = "";
+        const sc = count(plusTeam, side);
+        const co = count(minusTeam, other(side));
+        if (sc.any && co.any) situation = sc.goalie && !co.goalie ? "EN" : `${sc.skaters}/${co.skaters}`;
+        // Some games list nobody in goal: then a missing goalie says nothing about an empty net.
+        else if (!sc.any && /trestn\S+ střílen/i.test(str(c.message))) situation = "TS";
+        const row = {
+          game_id: input.gameId,
+          seq: 0,
+          type: "goal",
+          ...base,
+          player_ids: [scorer?.id ?? null, ...assists.map((x) => x.id)].filter(Boolean),
+          situation,
+          payload: {
+            time: str(c.time),
+            periodLabel: periodLabel(period),
+            onIcePlus: plus.map((e) => e.id),
+            onIceMinus: minus.map((e) => e.id),
+          },
+        };
+        goalEvents.push({ elapsed, side, row, ids: [scorer?.id ?? "", ...assists.map((x) => x.id)], strength: situation });
+      } else {
+        const who = named("player1");
+        const playerId = who?.id ?? BENCH.id;
+        if (!who) players.set(BENCH.id, { id: BENCH.id, name: BENCH.name, position: null, external: { hokejczId: null } });
+        const list = arr(obj(obj(detail.player1).penalties).penalty).map(attrs);
+        const message = str(c.message).replace(/<br\s*\/?>/gi, "\n");
+        // "Jakub Jeřábek – 2 min., vysoká hůl." or, for the bench,
+        // "2 min. – příliš mnoho hráčů na ledě, odpyká Matěj Kubiesa."
+        const player = /\d+\s*min\.?,\s*([^\n]+?)\.?\s*$/m.exec(message)?.[1]?.trim();
+        const bench = /\d+\s*min\.\s*[–-]\s*([^\n]+?)(?:,\s*odpyká\s+([^\n]+?))?\.?\s*$/m.exec(message);
+        // The words describe the entry as a whole; with several penalties each goes by its code.
+        const single = details.length === 1 && list.length === 1;
+        const written =
+          (who ? player : null) ??
+          (bench ? (bench[2] ? `${bench[1]!.trim()} (${bench[2].trim()})` : bench[1]!.trim()) : null) ??
+          player;
+        for (const p of list.length ? list : [{} as Json]) {
+          const minutes = penaltyMinutes(str(p.length));
+          const code = str(p.offense);
+          const words = (single ? written : null) ?? OFFENCE[code] ?? code;
+          // A foul punished by a penalty shot carries no minutes ("TS hákování" on the match page).
+          const reason = str(p.length).startsWith("TS") ? `TS ${words}` : words;
+          penalties.push({ time: str(c.time), team: side === "home" ? "H" : "A", minutes, side, playerId });
+          rows.game_event.push({
+            game_id: input.gameId,
+            seq: 0,
+            type: "penalty",
+            ...base,
+            player_ids: [playerId],
+            payload: { time: str(c.time), periodLabel: periodLabel(period), minutes: minutes || null, reason },
+          });
         }
-        return null;
-      };
-      // Counted from the lists as written (also players we could not match), goalie aside.
-      const count = (team: Json | null, s: Side) => {
-        const names = Object.keys(team ?? {})
-          .filter((k) => k.startsWith("player"))
-          .map((k) => attrs(team![k]))
-          .filter((p) => num(p.id))
-          .map((p) => normName(str(p.surname) || str(p.name)));
-        const goalie = names.some((n) => goalieSurnames(s).has(n));
-        return { skaters: names.length - (goalie ? 1 : 0), goalie, any: names.length > 0 };
-      };
-      const plusTeam = listedOf(side);
-      const minusTeam = listedOf(other(side));
-      const plus = plusTeam ? onIceOf(side, plusTeam) : [];
-      const minus = minusTeam ? onIceOf(other(side), minusTeam) : [];
-      let situation = "";
-      const sc = count(plusTeam, side);
-      const co = count(minusTeam, other(side));
-      if (sc.any && co.any) situation = !co.goalie ? "EN" : `${sc.skaters}/${co.skaters}`;
-      const row = {
-        game_id: input.gameId,
-        seq: 0,
-        type: "goal",
-        ...base,
-        player_ids: [scorer?.id ?? null, ...assists.map((x) => x.id)].filter(Boolean),
-        situation,
-        payload: {
-          time: str(c.time),
-          periodLabel: periodLabel(period),
-          onIcePlus: plus.map((e) => e.id),
-          onIceMinus: minus.map((e) => e.id),
-        },
-      };
-      goalEvents.push({ elapsed, side, row, ids: [scorer?.id ?? "", ...assists.map((x) => x.id)], strength: situation });
-    } else {
-      const who = named("player1");
-      const playerId = who?.id ?? BENCH.id;
-      if (!who) players.set(BENCH.id, { id: BENCH.id, name: BENCH.name, position: null, external: { hokejczId: null } });
-      const pen = obj(obj(detail.player1).penalties);
-      const minutes = num(attrs(arr(pen.penalty)[0]).length);
-      const message = str(c.message).replace(/<br\s*\/?>/gi, "\n");
-      // "Jakub Jeřábek – 2 min., vysoká hůl." or, for the bench,
-      // "2 min. – příliš mnoho hráčů na ledě, odpyká Matěj Kubiesa."
-      const player = /\d+\s*min\.?,\s*([^\n]+?)\.?\s*$/m.exec(message)?.[1]?.trim();
-      const bench = /\d+\s*min\.\s*[–-]\s*([^\n]+?)(?:,\s*odpyká\s+([^\n]+?))?\.?\s*$/m.exec(message);
-      const reason =
-        (who ? player : null) ??
-        (bench ? (bench[2] ? `${bench[1]!.trim()} (${bench[2].trim()})` : bench[1]!.trim()) : null) ??
-        player ??
-        str(attrs(arr(pen.penalty)[0]).offense);
-      penalties.push({ time: str(c.time), team: side === "home" ? "H" : "A", minutes, side, playerId });
-      rows.game_event.push({
-        game_id: input.gameId,
-        seq: 0,
-        type: "penalty",
-        ...base,
-        player_ids: [playerId],
-        payload: { time: str(c.time), periodLabel: periodLabel(period), minutes: minutes || null, reason },
-      });
+      }
     }
   }
   // Goals first, then penalties, each in game order — as the match page lists them.
@@ -415,6 +470,7 @@ export function processS3Match(input: S3MatchInput): S3MatchResult {
     });
   }
   const goalLength =
+    input.playedSeconds !== undefined ? input.playedSeconds :
     input.decidedIn === "SO" ? 3900 : input.decidedIn === "OT" ? Math.max(3600, ...goalEvents.map((g) => g.elapsed)) : Math.max(3600, Math.min(lastElapsed, 3600));
   for (const side of ["home", "away"] as const) {
     const mine = goalieLines.filter((g) => g.e.side === side);

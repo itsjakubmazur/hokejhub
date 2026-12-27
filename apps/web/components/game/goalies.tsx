@@ -36,10 +36,11 @@ function goaliesOf(box: HokejczMatch, side: "home" | "away", game: Game, shots: 
   const oppId = side === "home" ? game.away.id : game.home.id;
   let from = 0;
   return box.goalies[side]
-    .filter((g) => (g.toiSeconds ?? 0) > 0)
+    .filter((g) => (g.toiSeconds ?? 0) > 0 || g.saves + g.goalsAgainst > 0)
     .map((g) => {
       const to = from + (g.toiSeconds ?? 0);
-      const faced = shots?.filter((s) => s.teamId === oppId && s.type !== "blocked-shot" && secs(s) >= from && secs(s) < to) ?? null;
+      // No time on ice (two goalies used, the game still on): his shots cannot be told apart.
+      const faced = g.toiSeconds === null ? null : shots?.filter((s) => s.teamId === oppId && s.type !== "blocked-shot" && secs(s) >= from && secs(s) < to) ?? null;
       from = to;
       const id = g.player.id ? `hcz-${g.player.id}` : null;
       const xgFaced = faced ? faced.reduce((a, s) => a + (s.xg ?? 0), 0) : null;

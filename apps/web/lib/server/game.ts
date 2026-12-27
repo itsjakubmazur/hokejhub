@@ -18,6 +18,10 @@ import {
   parseOnlajnyPlayerStats,
   parseOnlajnyRoster,
   parseOnlajnySummary,
+  boxFromS3,
+  type HokejczTeam,
+  type KnownPlayer,
+  type TeamRef,
   penaltyWindows,
   seasonOf,
   shotsWithXg,
@@ -42,6 +46,7 @@ import {
 import type { GameDetailResponse } from "../types";
 import { dbAvailable } from "./db";
 import { matchFromDb } from "./game-db";
+import { knownPlayers } from "./known-players";
 import { predictMatch } from "./model";
 import { fetchJson, type SourceState } from "./fetcher";
 import { getHeadToHead, getPhotos, getPlayerNotes, getTeamStreaks, sql } from "./queries";
@@ -78,7 +83,7 @@ import { getScoreboard, nhlListDate, revalidateFor } from "./scoreboard";
  */
 const HOKEJCZ_ORIGIN = process.env.HOKEJCZ_ORIGIN ?? "https://www.hokej.cz/";
 
-async function hokejczBox(game: Game, sources: Record<string, SourceState>) {
+async function hokejczBox(game: Game, date: string, sources: Record<string, SourceState>) {
   const id = game.external.hokejczId;
   if (!id || game.status === "scheduled" || game.status === "postponed" || game.status === "cancelled") return null;
   const live = game.status === "live" || game.status === "intermission";
@@ -88,20 +93,78 @@ async function hokejczBox(game: Game, sources: Record<string, SourceState>) {
     { revalidate: live ? 30 : 3600, text: true },
   );
   sources.hokejcz = res.state;
-  if (res.data?.home.name) return res.data;
+  // A page read earlier in the game (`stale`) would hide everything that happened since.
+  if (res.data?.home.name && (res.state === "ok" || !live)) return res.data;
   // hokej.cz refuses this server: a finished game's box score is in the database (the crawler
-  // stores it from the match page or from the S3 files).
-  if (game.status !== "final") return res.data;
-  const stored = await matchFromDb(id).catch((e) => (console.error("[db] box", e), null));
-  if (!stored?.box) return res.data;
+  // stores it from the match page or from the S3 files); one that is on, or just ended, comes
+  // from the S3 files directly.
+  const stored = game.status === "final" ? await matchFromDb(id).catch((e) => (console.error("[db] box", e), null)) : null;
+  const box = stored?.box ?? (await s3Box(game, id, date).catch((e) => (console.error("[s3] box", e), null)));
+  if (!box) return res.data;
   delete sources.hokejcz;
-  return stored.box;
+  return box;
+}
+
+/** Players two clubs fielded in the last year: gives the S3 files' players their hokej.cz ids. */
+const cachedKnown = unstable_cache(
+  async (home: string, away: string): Promise<KnownPlayer[]> =>
+    (await knownPlayers(home, away)).map((k) => ({ id: k.id, teamId: k.team_id, number: k.number, name: k.name })),
+  ["known-players-v1"],
+  { revalidate: 3600 },
+);
+
+/** Seconds a file of the game may be reused; the same for every reader of the file. */
+const detailTtl = (game: Game) => (game.status === "live" || game.status === "intermission" ? 20 : game.status === "final" ? 3600 : 300);
+const onlineTtl = (game: Game) => (game.status === "live" || game.status === "intermission" ? 10 : detailTtl(game));
+
+/** Goals, penalties, players and goalies of a running game from the files hokej.cz itself polls. */
+async function s3Box(game: Game, hczId: number, date: string): Promise<HokejczMatch | null> {
+  const onl = game.external.onlajnyId;
+  if (!onl) return null;
+  const season = seasonOf(game.startAt);
+  const raw = (url: string, revalidate: number) =>
+    fetchJson<unknown>(url, (j) => j, { revalidate, notFoundIsEmpty: true, raw: true }).then((r) => r.data);
+  const ttl = detailTtl(game);
+  const [playerStats, summary, roster, shots, online, clubs] = await Promise.all([
+    raw(onlajnyMatchUrls.playerStats(season, onl), ttl),
+    raw(onlajnyMatchUrls.summary(season, onl), ttl),
+    raw(onlajnyMatchUrls.roster(season, onl), ttl),
+    raw(hokejczShotsUrl(hczId), ttl),
+    raw(hokejczOnlineUrl(season, hczId), onlineTtl(game)),
+    clubIdsFor(game, date).catch(() => null),
+  ]);
+  const known = clubs && dbAvailable() ? await cachedKnown(`hcz-${clubs.home}`, `hcz-${clubs.away}`).catch(() => []) : [];
+  const team = (t: TeamRef, clubId: number | null): HokejczTeam => ({
+    name: t.name,
+    shortName: t.shortName,
+    abbrev: t.abbrev,
+    clubId,
+    logoUrl: t.logoUrl,
+  });
+  return boxFromS3({
+    hokejczId: hczId,
+    home: team(game.home, clubs?.home ?? null),
+    away: team(game.away, clubs?.away ?? null),
+    homeScore: game.homeScore,
+    awayScore: game.awayScore,
+    periods: game.periods,
+    decidedIn: game.decidedIn,
+    final: game.status === "final",
+    statusLabel: game.statusLabel,
+    competition: game.leagueName,
+    playerStats,
+    summary,
+    roster,
+    shots,
+    online,
+    known,
+  });
 }
 
 /** Line-ups, per-period team/player stats (onlajny S3) and the shot feed (hokej.cz S3). */
 async function czDetails(game: Game, box: HokejczMatch | null, sources: Record<string, SourceState>) {
   const live = game.status === "live" || game.status === "intermission";
-  const revalidate = live ? 20 : game.status === "final" ? 3600 : 300;
+  const revalidate = detailTtl(game);
   const onl = game.external.onlajnyId;
   const season = seasonOf(game.startAt);
   const hcz = game.external.hokejczId;
@@ -117,7 +180,7 @@ async function czDetails(game: Game, box: HokejczMatch | null, sources: Record<s
       ? fetchJson(hokejczShotsUrl(hcz), parseHokejczShots, { revalidate, notFoundIsEmpty: true })
       : null,
     hcz
-      ? fetchJson(hokejczOnlineUrl(season, hcz), parseHokejczOnline, { revalidate: live ? 10 : revalidate, notFoundIsEmpty: true })
+      ? fetchJson(hokejczOnlineUrl(season, hcz), parseHokejczOnline, { revalidate: onlineTtl(game), notFoundIsEmpty: true })
       : null,
   ]);
   if (roster) sources.lineups = roster.state;
@@ -244,8 +307,8 @@ export async function getGameDetail(id: string, date?: string, t?: Timings): Pro
     sources.esports = board.sources.esports ?? "error";
     const game = board.games.find((g) => g.id === id);
     if (!game) return null;
-    const [{ liveOdds, bets }, box] = await Promise.all([timed(t, "extras", extras(game, sources)), timed(t, "hcz", hokejczBox(game, sources))]);
-    const clubs = box ? null : await clubIdsFor(game, date).catch(() => null);
+    const [{ liveOdds, bets }, box] = await Promise.all([timed(t, "extras", extras(game, sources)), timed(t, "hcz", hokejczBox(game, date, sources))]);
+    const clubs = box?.home.clubId ? null : await clubIdsFor(game, date).catch(() => null);
     const [details, links] = await Promise.all([timed(t, "details", czDetails(game, box, sources)), timed(t, "db", dbLinks(box, game, clubs, t))]);
     const teamCards = links.teamIds ? await timed(t, "table", elhTeamCards(links.teamIds.home, links.teamIds.away, game.startAt)).catch(() => null) : null;
     return {

@@ -1,3 +1,4 @@
+import { knownPlayers } from "./known-players";
 import {
   addDays,
   esportsUrls,
@@ -215,16 +216,7 @@ export async function ingestMatchFromS3(hczId: number): Promise<MatchIngest> {
   if (!playerStats || !summary) throw new Error(`S3: no statistics published for ${gameId} (onlajny ${onlajnyId}) yet`);
 
   // Players these two clubs fielded in the last year, to give everyone his hokej.cz id.
-  const known = await sql<{ id: string; team_id: string; number: number | null; name: string }>(
-    `select distinct on (b.player_id, b.team_id) b.player_id as id, b.team_id, b.number, p.name
-     from (select game_id, player_id, team_id, number from box_skater
-           union all select game_id, player_id, team_id, number from box_goalie) b
-     join game g on g.id = b.game_id
-     join player p on p.id = b.player_id
-     where b.team_id in ($1, $2) and g.start_at > now() - interval '400 days' and b.player_id ~ '^hcz-[0-9]+$'
-     order by b.player_id, b.team_id, g.start_at desc`,
-    [game.home_team_id, game.away_team_id],
-  );
+  const known = await knownPlayers(game.home_team_id, game.away_team_id);
   const r = processS3Match({
     gameId,
     homeTeamId: game.home_team_id,
