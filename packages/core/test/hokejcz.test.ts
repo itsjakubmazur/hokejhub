@@ -151,7 +151,7 @@ import { parseHokejczPlayer } from "../src/sources/hokejcz.ts";
 
 describe("hokej.cz player profile", () => {
   it("parses photo and bio", () => {
-    const p = parseHokejczPlayer(fx("hokejcz-player.html"), 14636);
+    const p = parseHokejczPlayer(fx("hokejcz-player.html"), 14636)!;
     expect(p).toMatchObject({
       name: "Filip Pyrochta",
       photoUrl: "https://www.hokej.cz/static/images/hrac/py/pyrochta-filip-tri-24-standard.png",
@@ -162,5 +162,11 @@ describe("hokej.cz player profile", () => {
       shoots: "L",
       clubId: 11,
     });
+  });
+});
+
+describe("player page that is not there", () => {
+  it("the home page hokej.cz redirects to is no profile", () => {
+    expect(parseHokejczPlayer('<main><h1>Budíček Sparty!</h1></main>', 1)).toBeNull();
   });
 });

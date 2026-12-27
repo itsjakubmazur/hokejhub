@@ -467,7 +467,7 @@ export function processJob(j: Pick<CrawlJob, "kind" | "params">, html: string, s
     }
     case "player": {
       const prof = parseHokejczPlayer(html, p.id);
-      if (!prof.name) break;
+      if (!prof?.name) break;
       rows.player.push({
         id: `hcz-${p.id}`,
         name: prof.name,
