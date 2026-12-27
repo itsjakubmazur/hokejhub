@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { processJob } from "../src/ingest/hokejcz-crawler.ts";
+import { boxFromS3 } from "../src/ingest/s3-box.ts";
 import { processS3Match, type KnownPlayer } from "../src/ingest/s3-match.ts";
 
 const fx = (name: string) => readFileSync(new URL(`./fixtures/${name}`, import.meta.url), "utf8");
@@ -79,6 +80,35 @@ describe("box score from the S3 files", () => {
     ]);
   });
 
+  it("one entry with several penalties: both teams, a game misconduct, the bench", () => {
+    const pen = (length: string, offense: string) => ({ "@attributes": { length, offense } });
+    const none = { "@attributes": { id: "0" } };
+    const detail = (code: string, player1: object) => ({ opponent: { "@attributes": { code } }, player1, player2: none, player3: none });
+    const entry = (time: string, d: unknown) => ({ "@attributes": { label: "penalty", order: "1" }, time, details: { detail: d }, message: "Současné vyloučení" });
+    const template = input.online.comments.comment.filter((c: { "@attributes": { label: string } }) => c["@attributes"].label === "penalty");
+    const named = template.map((c: { details: { detail: { opponent: { "@attributes": { code: string } }; player1: { "@attributes": { id: string } } } } }) => c.details.detail);
+    const real = named.filter((d: { player1: { "@attributes": { id: string } } }) => d.player1["@attributes"].id !== "0");
+    const codes = [...new Set(real.map((d: { opponent: { "@attributes": { code: string } } }) => d.opponent["@attributes"].code))] as string[];
+    const of = (code: string) => real.find((d: { opponent: { "@attributes": { code: string } } }) => d.opponent["@attributes"].code === code).player1["@attributes"];
+    expect(codes).toHaveLength(2);
+    const extra = [
+      entry("59:01", [
+        detail(codes[0]!, { "@attributes": of(codes[0]!), penalties: { penalty: [pen("5", "KROS"), pen("20 OK", "KROS")] } }),
+        detail(codes[1]!, { "@attributes": of(codes[1]!), penalties: { penalty: pen("2+2", "HRUB") } }),
+      ]),
+      entry("59:02", detail(codes[0]!, { "@attributes": { id: "0" }, penalties: { penalty: pen("2 HL", "PMH") } })),
+    ];
+    const r = processS3Match({ ...input, known, online: { comments: { comment: [...input.online.comments.comment, ...extra] } } });
+    const got = r.rows.game_event.filter((e) => e.type === "penalty").slice(5).map((e) => {
+      const p = e.payload as { minutes: number; reason: string };
+      return [p.minutes, p.reason, e.team_id];
+    });
+    const teams = got.map((g) => g[2]);
+    expect(got.map((g) => g.slice(0, 2))).toEqual([[5, "krosček"], [20, "krosček"], [4, "hrubost"], [2, "příliš mnoho hráčů na ledě"]]);
+    expect(teams[0]).toBe(teams[1]);
+    expect(teams[0]).not.toBe(teams[2]);
+  });
+
   it("without the database, players get hokej.cz ids from the summary and the shot feed", () => {
     const r = processS3Match(input);
     const ids = r.rows.box_skater.map((b) => String(b.player_id));
@@ -87,5 +117,48 @@ describe("box score from the S3 files", () => {
     // Nobody got a wrong id: every numeric one is the match page's.
     const truth = byJersey(page.box_skater);
     for (const b of r.rows.box_skater) if (/^hcz-\d+$/.test(String(b.player_id))) expect(b.player_id).toBe(truth.get(`${b.team_id}#${b.number}`)!.player_id);
+  });
+});
+
+describe("match page shape while the game is on", () => {
+  const team = (name: string, abbrev: string, clubId: number) => ({ name, shortName: name, abbrev, clubId, logoUrl: null });
+  /** The commentary and the shot feed as they stood at a given second of the game. */
+  const until = (s: number) => {
+    const secs = (t: unknown) => (typeof t === "string" ? Number(t.split(":")[0]) * 60 + Number(t.split(":")[1]) : Infinity);
+    return {
+      online: { comments: { comment: input.online.comments.comment.filter((c: { time: unknown }) => secs(c.time) <= s) } },
+      shots: { match: { ...input.shots.match, shots: input.shots.match.shots.filter((x: { time: number }) => x.time <= s) } },
+    };
+  };
+  const base = {
+    hokejczId: 2928362, home: team("Plzeň", "PLZ", 917), away: team("Třinec", "TRI", 11), homeScore: 0, awayScore: 0,
+    periods: [] as [number, number][], decidedIn: null, final: false, statusLabel: "2. třetina", competition: null,
+    playerStats: input.playerStats, summary: input.summary, roster: input.roster, known,
+  };
+  const all = boxFromS3({ ...base, ...until(9999) })!;
+
+  it("lists only what has happened, with names and ids", () => {
+    const at = boxFromS3({ ...base, ...until(1800) })!;
+    const early = (e: { time: string }) => Number(e.time.split(":")[0]) * 60 + Number(e.time.split(":")[1]) <= 1800;
+    // Who was on ice can still be ambiguous (brothers) until a later entry names them in full.
+    const core = ({ onIcePlus: _p, onIceMinus: _m, ...g }: (typeof all.goals)[number]) => g;
+    expect(at.goals.map(core)).toEqual(all.goals.filter(early).map(core));
+    expect(at.penalties).toEqual(all.penalties.filter(early));
+    expect(all.goals).toHaveLength(6);
+    expect(all.goals.every((g) => g.scorer.name && g.scorer.id && ["PLZ", "TRI"].includes(g.team))).toBe(true);
+    const toi = at.goalies.home.find((g) => g.toiSeconds)!.toiSeconds!;
+    expect(toi).toBeGreaterThan(1700);
+    expect(toi).toBeLessThanOrEqual(1801);
+  });
+
+  it("names scorers from the line-up before player statistics are published", () => {
+    const at = boxFromS3({ ...base, ...until(9999), playerStats: null, summary: null })!;
+    expect(at.goals.map((g) => g.scorer)).toEqual(all.goals.map((g) => g.scorer));
+    expect(at.skaters.home).toEqual([]);
+    expect(at.teamStats).toEqual({});
+  });
+
+  it("is null while the files name nobody", () => {
+    expect(boxFromS3({ ...base, playerStats: null, summary: null, roster: null, online: null, shots: null })).toBeNull();
   });
 });

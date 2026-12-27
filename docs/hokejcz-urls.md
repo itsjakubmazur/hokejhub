@@ -162,3 +162,15 @@ tempa): projde definovaný seznam (sezóny × fáze × kola), s pauzou ~3 s ulo�
 `document.documentElement.outerHTML` + rovnou z dropdownů posbírá mapu (rok,fáze)→ID.
 Tahle URL mapa + struktura HTML výše je přesně jeho zadání. **Řekni a napíšu ti ho**
 (klidně rovnou s parserem, ať z toho padá JSON).
+
+## Živý zápas: odkud se berou události
+
+Textový přenos na hokej.cz je výstup redakčního systému eSports.cz (onlajny.com). Stránka si ho
+během zápasu sama načítá každé 2 s z veřejného souboru, který naše servery neblokuje:
+
+- `https://s3-eu-west-1.amazonaws.com/hokej.cz/match/{sezona}/{full|short}/{hokejczId}.json`
+
+Vedle textu nese i data: gól (střelec, asistence, hráči na ledě), trest (hráč, délka, kód
+přestupku; v jednom zápisu jich může být víc), začátky a konce třetin. `boxFromS3`
+(`packages/core/src/ingest/s3-box.ts`) z něj a ze souborů onlajny (sestavy, statistiky) skládá
+stejný tvar jako stránka zápasu, takže časová osa, brankáři a xG v přesilovkách fungují i živě.
