@@ -84,8 +84,8 @@ async function report() {
 async function crawl(minutes: number) {
   const end = Date.now() + minutes * 60_000;
   await report().catch((e) => console.error("[report]", e));
-  // New games (play-off and relegation rounds above all) from the live feed: hokej.cz's season
-  // pages, which used to give the schedule, refuse this runner.
+  // Rescheduled and new games (play-off and relegation rounds above all) from the live feed:
+  // hokej.cz's season pages, which used to give the schedule, refuse this runner.
   log("schedule from the live feed", await scheduleFromFeed().catch((e) => ({ error: String(e) })));
   let ok = 0;
   let failed = 0;
@@ -105,19 +105,26 @@ async function crawl(minutes: number) {
   // Whatever is still not final although played: at least its result, from the live feed.
   log("results from the live feed", await catchUpResultsFromFeed().catch((e) => ({ error: String(e) })));
   await report().catch(() => 0);
-  const [w] = await sql<{ n: number; days: number | null }>(
-    `select count(*)::int as n, extract(day from now() - min(updated_at))::int as days
-     from game g where league_id = 'cz-elh' and status = 'final' and start_at > now() - interval '300 days'
-       and not exists (select 1 from box_skater b where b.game_id = g.id)`,
-  ).catch(() => [{ n: 0, days: null }]);
-  if (blocked && ok === 0) {
-    const msg = `hokej.cz is not reachable from here (${blocked}); ${w?.n ?? 0} games hold a result only and wait for their box score`;
-    // A refusal usually passes with the next runner; only one that lasts goes red.
-    if ((w?.days ?? 0) >= 3) throw new Error(msg);
-    console.log(`::warning::${msg}`);
-    return;
-  }
-  if (failed && ok === 0) throw new Error(`all ${failed} pages failed`);
+  if (failed) log(`${failed} pages failed this run, they stay in the queue`);
+  // Red only when the data really falls behind, whichever source is to blame. hokej.cz refusing
+  // this runner is the normal state, not a failure: the live feed and the S3 files carry the season.
+  const { overdue, noBox } = await gaps();
+  if (overdue.length) throw new Error(`results missing for more than a day: ${overdue.join("; ")}`);
+  if (noBox.length >= 3) throw new Error(`${noBox.length} games without a box score for more than three days: ${noBox.join("; ")}`);
+  for (const g of noBox) console.log(`::warning::no box score for more than three days: ${g}`);
+}
+
+/** Extraliga games of the last 300 days the sources should have given us long ago. */
+async function gaps(): Promise<{ overdue: string[]; noBox: string[] }> {
+  const rows = await sql<{ label: string; final: boolean }>(
+    `select id || ' ' || home_name || ' - ' || away_name || ' ' || start_at::date as label, status = 'final' as final
+     from game g where league_id = 'cz-elh' and start_at > now() - interval '300 days'
+       and ((status not in ('final', 'cancelled', 'postponed') and start_at < now() - interval '1 day')
+         or (status = 'final' and start_at < now() - interval '3 days'
+             and not exists (select 1 from box_skater b where b.game_id = g.id)))
+     order by start_at`,
+  );
+  return { overdue: rows.filter((r) => !r.final).map((r) => r.label), noBox: rows.filter((r) => r.final).map((r) => r.label) };
 }
 
 /** Extraliga games of today and yesterday from the live feed, stored once final; tips settled. */
@@ -174,6 +181,9 @@ async function audit() {
     log("repair", s.league_id, s.season, JSON.stringify(r).slice(0, 200));
   }
   log("elo", await callRoute(POST, "?mode=elo"));
+  // The crawl only warns about a single incomplete game; once a week it is worth a red run.
+  const { noBox } = await gaps();
+  if (noBox.length) throw new Error(`games without a box score: ${noBox.join("; ")}`);
 }
 
 async function logos() {

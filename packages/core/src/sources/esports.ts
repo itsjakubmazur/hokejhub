@@ -50,10 +50,34 @@ const matchSchema = z.object({
   bets: z.object({ tipsport: oddsSchema }).partial().nullish(),
 });
 
-export const scoreboardSchema = z.record(
-  z.string(),
-  z.object({ league_name: z.string(), matches: z.array(matchSchema) }),
-);
+/**
+ * One malformed game must not take the whole day down (the Czech para hockey league comes without
+ * onlajny ids): games that do not fit are left out. A feed where none fits has changed its format
+ * and still fails.
+ */
+const boardSchema = <T extends z.ZodType>(match: T) =>
+  z.record(z.string(), z.object({ league_name: z.string(), matches: z.array(z.unknown()) })).transform((leagues, ctx) => {
+    const out: Record<string, { league_name: string; matches: z.infer<T>[] }> = {};
+    let kept = 0;
+    let firstError: string | null = null;
+    for (const [id, l] of Object.entries(leagues)) {
+      const matches: z.infer<T>[] = [];
+      for (const m of l.matches) {
+        const r = match.safeParse(m);
+        if (r.success) matches.push(r.data);
+        else firstError ??= r.error.message;
+      }
+      kept += matches.length;
+      out[id] = { league_name: l.league_name, matches };
+    }
+    if (!kept && firstError) {
+      ctx.addIssue({ code: "custom", message: `no game of the feed is readable: ${firstError}` });
+      return z.NEVER;
+    }
+    return out;
+  });
+
+export const scoreboardSchema = boardSchema(matchSchema);
 
 export type EsportsScoreboard = z.infer<typeof scoreboardSchema>;
 type EsportsMatch = z.infer<typeof matchSchema>;
@@ -167,10 +191,7 @@ const altMatchSchema = matchSchema
     score_periods: z.array(z.string()).nullish(),
   });
 
-const altScoreboardSchema = z.record(
-  z.string(),
-  z.object({ league_name: z.string(), matches: z.array(altMatchSchema) }),
-);
+const altScoreboardSchema = boardSchema(altMatchSchema);
 
 /**
  * Parses the `/hokejcz/scoreboard/{date}.json` variant. Its league ids clash with the onlajny

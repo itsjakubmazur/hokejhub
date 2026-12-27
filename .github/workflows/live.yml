@@ -2,13 +2,16 @@ name: Live games
 
 # While games are on: push notifications (every ~20 s), finished extraliga games stored and
 # tips settled (every ~5 min). Each run sleeps until the next game and stops when nothing is
-# left to watch. Three windows: afternoon and evening Czech rounds, NHL night.
+# left to watch. GitHub starts scheduled runs three to six hours late (seen all of December 2026),
+# so the first one is set for early morning to be there for the afternoon games; when it comes on
+# time it just sleeps, and the next one queues behind it.
 # Secrets: DATABASE_URL, NEXT_PUBLIC_SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY,
 # NEXT_PUBLIC_VAPID_PUBLIC_KEY, VAPID_PRIVATE_KEY, VAPID_SUBJECT.
 on:
   workflow_dispatch:
   schedule:
-    - cron: "50 10 * * *"   # 12:50 Prague (summer time): weekend afternoon games
+    - cron: "50 5 * * *"    # weekend afternoon games, with the usual delay
+    - cron: "50 10 * * *"   # afternoon into the evening round
     - cron: "25 16 * * *"   # 18:25 Prague: evening extraliga round
     - cron: "35 21 * * *"   # 23:35 Prague: NHL night
 

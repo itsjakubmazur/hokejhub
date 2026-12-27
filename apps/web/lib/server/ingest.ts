@@ -14,6 +14,7 @@ import {
   PRIMARY_KEYS,
   processJob,
   processS3Match,
+  scheduleChanges,
   TABLE_OF,
   WRITE_ORDER,
   type CrawlJob,
@@ -337,35 +338,56 @@ export async function catchUpResultsFromFeed(): Promise<{ dates: number; stored:
 }
 
 /**
- * Adds the extraliga games the live feed lists from a week back to three weeks ahead that the
- * database does not have — the schedule hokej.cz's season pages gave the crawler before hokej.cz
+ * Keeps the extraliga schedule in step with the live feed, six weeks either way:
+ * stored games follow the feed when they are rescheduled or postponed, and games the database
+ * does not have are added — the schedule hokej.cz's season pages gave the crawler before hokej.cz
  * started refusing datacenter addresses; above all the play-off and relegation rounds, which are
  * drawn as the season goes. Each new game gets its crawl job (box score once it is played).
  */
-export async function scheduleFromFeed(back = 7, ahead = 21): Promise<{ dates: number; added: number; unmatched: string[] }> {
+export async function scheduleFromFeed(
+  back = 42,
+  ahead = 42,
+): Promise<{ dates: number; unread: number; moved: string[]; added: number; unmatched: string[] }> {
   const today = pragueDate();
   const dates: string[] = [];
   for (let d = -back; d <= ahead; d++) dates.push(addDays(today, d));
-  const days = await Promise.all(
-    dates.map(async (d) => {
-      const [main, alt] = await Promise.all([
-        fetchJson(esportsUrls.scoreboard(d), parseScoreboard, { revalidate: 0, notFoundIsEmpty: true }),
-        fetchJson(esportsUrls.scoreboardAlt(d), parseScoreboardAlt, { revalidate: 0, notFoundIsEmpty: true }),
-      ]);
-      return { main: main.data ?? [], alt: alt.data ?? [] };
-    }),
-  );
   const games = new Map<string, Game>();
-  const clubs = new Map<string, { home: number | null; away: number | null }>();
-  for (const { main, alt } of days) {
-    for (const g of main) if (g.leagueKey === "cz-elh" && g.external.hokejczId) games.set(g.id, g);
-    for (const g of alt) clubs.set(g.id, { home: g.home.hokejczClubId ?? null, away: g.away.hokejczClubId ?? null });
+  let unread = 0;
+  // A few days at a time: the feed is somebody else's server.
+  for (let i = 0; i < dates.length; i += 8) {
+    const boards = await Promise.all(
+      dates.slice(i, i + 8).map((d) => fetchJson(esportsUrls.scoreboard(d), parseScoreboard, { revalidate: 0, notFoundIsEmpty: true })),
+    );
+    for (const b of boards) {
+      if (b.state === "error") unread++;
+      for (const g of b.data ?? []) if (g.leagueKey === "cz-elh" && g.external.hokejczId) games.set(g.id, g);
+    }
   }
-  if (!games.size) return { dates: dates.length, added: 0, unmatched: [] };
+  const done = { dates: dates.length, unread, moved: [] as string[], added: 0, unmatched: [] as string[] };
+  if (!games.size) return done;
   const ids = [...games.values()].map((g) => `hcz-${g.external.hokejczId}`);
-  const have = new Set((await sql<{ id: string }>("select id from game where id = any($1)", [ids])).map((r) => r.id));
+  const stored = (await sql<{ id: string; start_at: Date; status: string }>("select id, start_at, status from game where id = any($1)", [ids])).map(
+    (r) => ({ id: r.id, startAt: new Date(r.start_at).toISOString(), status: r.status }),
+  );
+  const have = new Map(stored.map((r) => [r.id, r]));
+  for (const c of scheduleChanges(stored, [...games.values()])) {
+    await sql(
+      `update game set start_at = $2, status = $3, updated_at = now(),
+              external = coalesce(external, '{}'::jsonb) || jsonb_strip_nulls(jsonb_build_object('onlajnyId', $4::int))
+       where id = $1`,
+      [c.id, c.startAt, c.status, c.onlajnyId],
+    );
+    done.moved.push(`${c.id} ${have.get(c.id)!.startAt.slice(0, 16)} -> ${c.startAt.slice(0, 16)} ${c.status}`);
+  }
   const missing = [...games.values()].filter((g) => !have.has(`hcz-${g.external.hokejczId}`));
-  if (!missing.length) return { dates: dates.length, added: 0, unmatched: [] };
+  if (!missing.length) return done;
+
+  // Club ids are only in the feed's ELH variant; read it for the days that have a new game.
+  const clubs = new Map<string, { home: number | null; away: number | null }>();
+  for (const d of new Set(missing.map((g) => pragueDate(new Date(g.startAt))))) {
+    const alt = await fetchJson(esportsUrls.scoreboardAlt(d), parseScoreboardAlt, { revalidate: 0, notFoundIsEmpty: true });
+    for (const g of alt.data ?? []) clubs.set(g.id, { home: g.home.hokejczClubId ?? null, away: g.away.hokejczClubId ?? null });
+  }
 
   const season = seasonOfDate();
   const teams = await sql<{ id: string; abbrev: string; name: string; regular: boolean }>(
@@ -415,5 +437,5 @@ export async function scheduleFromFeed(back = 7, ahead = 21): Promise<{ dates: n
     if (error) throw new Error(`game: ${error.message}`);
     await enqueue(jobs);
   }
-  return { dates: dates.length, added: rows.length, unmatched };
+  return { ...done, added: rows.length, unmatched };
 }
