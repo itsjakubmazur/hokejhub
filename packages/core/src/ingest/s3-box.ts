@@ -59,6 +59,49 @@ const numericId = (id: unknown) => {
   return m ? Number(m[1]) : null;
 };
 
+/**
+ * Goals the score already counts but the commentary has no time for: its entry first says only
+ * who scored ("Olomouc právě vstřelila branku"), scorer and time follow a minute or more later.
+ * The shot feed has both within seconds; a goal missing there too is listed at the latest known
+ * time, so that the list never lags behind the score.
+ */
+function missingGoals(events: Json[], input: S3BoxInput, latest: number): Json[] {
+  const elapsedOf = (e: Json) => (Number(e.period) - 1) * 1200 + Number(e.period_seconds);
+  const score = { home: input.homeScore ?? 0, away: input.awayScore ?? 0 };
+  // The goal a shootout adds to the score is nobody's.
+  if (input.decidedIn === "SO") score[score.home > score.away ? "home" : "away"]--;
+  const out: Json[] = [];
+  for (const side of ["home", "away"] as const) {
+    const listed = events.filter((e) => e.type === "goal" && e.team_id === side);
+    const missing = score[side] - listed.length;
+    if (missing <= 0) continue;
+    const shots = events
+      .filter((e) => e.type === "shot" && e.team_id === side && obj(e.payload).result === "goal" && Number(obj(e.payload).elapsed) < 3900)
+      .map((e) => ({ at: Number(obj(e.payload).elapsed), ids: e.player_ids as string[] }))
+      .sort((a, b) => a.at - b.at);
+    for (const g of listed) {
+      const near = shots.map((s, i) => ({ i, d: Math.abs(s.at - elapsedOf(g)) })).sort((a, b) => a.d - b.d)[0];
+      if (near && near.d <= 60) shots.splice(near.i, 1);
+    }
+    const found = shots.slice(-missing);
+    while (found.length < missing) found.push({ at: latest, ids: [] });
+    for (const g of found) {
+      const period = Math.min(Math.floor(Math.max(g.at - 1, 0) / 1200) + 1, 4);
+      const time = `${String(Math.floor(g.at / 60)).padStart(2, "0")}:${String(g.at % 60).padStart(2, "0")}`;
+      out.push({
+        type: "goal",
+        period,
+        period_seconds: g.at - (period - 1) * 1200,
+        team_id: side,
+        player_ids: g.ids,
+        situation: "",
+        payload: { time, periodLabel: period <= 3 ? `${period}. třetina` : "prodloužení" },
+      });
+    }
+  }
+  return out;
+}
+
 /** Null when the files name nobody yet (no line-up, no statistics). */
 export function boxFromS3(input: S3BoxInput): HokejczMatch | null {
   const has = (v: unknown, k: string) => Array.isArray(obj(v)[k]) && (obj(v)[k] as unknown[]).length > 0;
@@ -88,6 +131,7 @@ export function boxFromS3(input: S3BoxInput): HokejczMatch | null {
     playedSeconds: input.final ? undefined : played,
   });
   if (!r.rows.box_skater.length && !r.rows.box_goalie.length) return null;
+  r.rows.game_event.push(...missingGoals(r.rows.game_event, input, played - 1));
 
   const names = new Map(r.rows.player.map((p) => [String(p.id), String(p.name ?? "")]));
   const ref = (id: unknown): HokejczPlayerRef => ({ name: names.get(String(id ?? "")) ?? "", id: numericId(id) });
@@ -177,7 +221,7 @@ export function boxFromS3(input: S3BoxInput): HokejczMatch | null {
         period: String(p.periodLabel ?? ""),
         time: String(p.time ?? ""),
         team: abbrev(e.team_id),
-        scorer: ref(scorer),
+        scorer: scorer ? ref(scorer) : { name: "Střelec se upřesňuje", id: null },
         scorerSeasonGoals: null,
         assists: assists.map(ref),
         situation: String(e.situation ?? ""),

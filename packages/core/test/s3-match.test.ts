@@ -172,6 +172,28 @@ describe("match page shape while the game is on", () => {
     }
   });
 
+  it("a goal the commentary has no time for yet: from the shot feed, else at the latest time", () => {
+    // The last goal as it first appears: only which team scored.
+    const online = structuredClone(input.online);
+    const goals = online.comments.comment.filter((c: { "@attributes": { label: string } }) => c["@attributes"].label === "goal");
+    const secs = (t: string) => Number(t.split(":")[0]) * 60 + Number(t.split(":")[1]);
+    const last = goals.sort((a: { time: string }, b: { time: string }) => secs(b.time) - secs(a.time))[0];
+    const real = all.goals.find((g) => g.time === last.time)!;
+    last.time = { "@attributes": { period: "3PER" } };
+    const score = { homeScore: 4, awayScore: 2 };
+    const at = boxFromS3({ ...base, ...until(9999), ...score, online })!;
+    expect(at.goals).toHaveLength(6);
+    const got = at.goals.at(-1)!;
+    expect([got.team, got.scorer.id, got.period]).toEqual([real.team, real.scorer.id, real.period]);
+    expect(Math.abs(secs(got.time) - secs(real.time))).toBeLessThanOrEqual(15);
+
+    const blind = boxFromS3({ ...base, ...until(9999), ...score, online, shots: null })!;
+    expect(blind.goals).toHaveLength(6);
+    expect(blind.goals.at(-1)!.scorer).toEqual({ name: "Střelec se upřesňuje", id: null });
+    // Once the commentary is complete nothing is added.
+    expect(boxFromS3({ ...base, ...until(9999), ...score })!.goals).toEqual(all.goals);
+  });
+
   it("no situation from a half-filled list of players on ice", () => {
     const online = structuredClone(input.online);
     const goal = online.comments.comment.find((c: { "@attributes": { label: string } }) => c["@attributes"].label === "goal");
