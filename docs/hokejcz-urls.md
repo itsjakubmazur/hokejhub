@@ -181,5 +181,5 @@ Announced in the arena, one per team. The match page lists them ("Nejlepší hr�
 `.box-bestplayer`), from the 2008/09 season on with gaps. When hokej.cz refuses us, the commentary
 file has them in most games: the commentator writes them after the siren in free form
 (`packages/core/src/ingest/best-players.ts`). Stored in `game.best_player_ids` as
-`[home, away]`; the match page wins where the two differ. `data/best-players.csv` is the one-off
+`[home, away]`; the match page wins where the two differ. `supabase/seed/best-players.csv` is the one-off
 read of all earlier match pages.
