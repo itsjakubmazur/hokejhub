@@ -72,6 +72,8 @@ export function boxFromS3(input: S3BoxInput): HokejczMatch | null {
     if (club === input.away.clubId) return [{ ...k, teamId: awayTeamId }];
     return [];
   });
+  // Up to and including the last second seen.
+  const played = playedSoFar(input.online, input.shots) + 1;
   const r = processS3Match({
     gameId: `hcz-${input.hokejczId}`,
     homeTeamId,
@@ -83,8 +85,7 @@ export function boxFromS3(input: S3BoxInput): HokejczMatch | null {
     shots: input.shots ?? undefined,
     online: input.online ?? undefined,
     known,
-    // Up to and including the last second seen.
-    playedSeconds: input.final ? undefined : playedSoFar(input.online, input.shots) + 1,
+    playedSeconds: input.final ? undefined : played,
   });
   if (!r.rows.box_skater.length && !r.rows.box_goalie.length) return null;
 
@@ -118,8 +119,22 @@ export function boxFromS3(input: S3BoxInput): HokejczMatch | null {
       faceoffsTaken: nn(s.fo_taken),
       radegastIndex: nn(s.ri),
     }));
-  const goalies = (teamId: string): HokejczMatch["goalies"]["home"] =>
-    of(r.rows.box_goalie, teamId).map((g) => ({
+  /**
+   * The line-up file brings goalies' saves late, for some games only after a period or two. The
+   * starter is listed first, and while nobody else has faced a shot, the shot feed has his numbers.
+   */
+  const starterLive = (teamId: string) => {
+    const mine = r.rows.box_goalie.filter((g) => g.team_id === teamId);
+    const starter = mine[0];
+    if (input.final || !starter || played <= 1 || mine.slice(1).some((g) => n(g.saves) + n(g.ga) > 0)) return null;
+    const against = r.rows.game_event.filter((e) => e.team_id !== teamId);
+    const saves = Math.max(n(starter.saves), against.filter((e) => e.type === "shot" && obj(e.payload).result === "saved").length);
+    const ga = Math.max(n(starter.ga), against.filter((e) => e.type === "goal" && e.situation !== "EN").length);
+    return { id: starter.player_id, toiSeconds: played, saves, goalsAgainst: ga, savePct: saves + ga ? Math.round((saves / (saves + ga)) * 10000) / 100 : null };
+  };
+  const goalies = (teamId: string): HokejczMatch["goalies"]["home"] => {
+    const live = starterLive(teamId);
+    return of(r.rows.box_goalie, teamId).map((g) => ({
       number: nn(g.number),
       player: ref(g.player_id),
       toiSeconds: nn(g.toi_s),
@@ -128,7 +143,11 @@ export function boxFromS3(input: S3BoxInput): HokejczMatch | null {
       savePct: nn(g.sv_pct),
       assists: n(obj(g.extra).assists),
       pim: n(obj(g.extra).pim),
+      ...(live && live.id === g.player_id
+        ? { toiSeconds: live.toiSeconds, saves: live.saves, goalsAgainst: live.goalsAgainst, savePct: live.savePct }
+        : {}),
     }));
+  };
 
   return {
     id: input.hokejczId,

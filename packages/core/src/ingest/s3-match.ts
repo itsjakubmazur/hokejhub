@@ -385,9 +385,10 @@ export function processS3Match(input: S3MatchInput): S3MatchResult {
         let situation = "";
         const sc = count(plusTeam, side);
         const co = count(minusTeam, other(side));
-        if (sc.any && co.any) situation = sc.goalie && !co.goalie ? "EN" : `${sc.skaters}/${co.skaters}`;
+        // Right after a goal the lists are often still being filled in: fewer than three is no situation.
+        if (sc.skaters >= 3 && co.skaters >= 3) situation = sc.goalie && !co.goalie ? "EN" : `${sc.skaters}/${co.skaters}`;
         // Some games list nobody in goal: then a missing goalie says nothing about an empty net.
-        else if (!sc.any && /trestn\S+ střílen/i.test(str(c.message))) situation = "TS";
+        else if (!sc.any && !co.any && /trestn\S+ střílen/i.test(str(c.message))) situation = "TS";
         const row = {
           game_id: input.gameId,
           seq: 0,

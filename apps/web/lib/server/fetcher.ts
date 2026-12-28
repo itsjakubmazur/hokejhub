@@ -40,6 +40,19 @@ async function fetchWithRetry(url: string, revalidate: number, accept = "applica
 }
 
 /**
+ * Next hands out an expired entry once more while it fetches a new one, however old it is: the
+ * first visitor after a quiet hour would see a running game as not started. An answer (dated by
+ * its own `date` header) well past its lifetime is therefore fetched anew. The fragment only
+ * makes another cache key, shared by everyone asking in the same moment; it is never sent.
+ */
+async function fetchFresh(url: string, revalidate: number, accept?: string): Promise<Response> {
+  const res = await fetchWithRetry(url, revalidate, accept);
+  const at = Date.parse(res.headers.get("date") ?? "");
+  if (revalidate > 60 || !Number.isFinite(at) || Date.now() - at < Math.max(revalidate * 3, 45) * 1000) return res;
+  return fetchWithRetry(`${url}#${Math.floor(Date.now() / (revalidate * 1000))}`, revalidate, accept);
+}
+
+/**
  * Fetches and parses JSON with Next's data cache. With `notFoundIsEmpty`, a 404 means "no data
  * for this key" (e.g. a day without games), not a failure. On failure it falls back to the last
  * good value seen by this server instance and reports the result as `stale`. `raw` keeps that
@@ -53,7 +66,7 @@ export async function fetchJson<T>(
   const now = new Date().toISOString();
   const key = opts.raw ? `raw:${url}` : url;
   try {
-    const res = await fetchWithRetry(url, opts.revalidate, opts.text ? "text/html" : "application/json");
+    const res = await fetchFresh(url, opts.revalidate, opts.text ? "text/html" : "application/json");
     if (res.status === 404 && opts.notFoundIsEmpty) return { data: null, state: "empty", fetchedAt: now };
     if (!res.ok) throw new HttpError(res.status);
     const data = parse(opts.text ? await res.text() : await res.json());

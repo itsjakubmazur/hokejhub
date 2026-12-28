@@ -13,6 +13,7 @@ import { GameRow } from "./game-row";
 import { GamblingNotice } from "./gambling-notice";
 import { SourceStatus } from "./source-status";
 import { CS, csCount } from "@hokejhub/core";
+import { startPoll } from "@/lib/start-poll";
 
 const isLive = (g: Game) => g.status === "live" || g.status === "intermission";
 
@@ -83,9 +84,7 @@ function pollInterval(games: Game[], date: string, today: string): number | fals
   if (date < today) return false;
   const starts = games.filter((g) => g.status === "scheduled").map((g) => Date.parse(g.startAt));
   if (starts.length === 0) return date > today ? 900_000 : false;
-  const wait = Math.min(...starts) - Date.now();
-  if (wait < 5 * 60_000) return wait > -30 * 60_000 ? 30_000 : 300_000;
-  return Math.min(Math.max(wait - 4 * 60_000, 60_000), 600_000);
+  return startPoll(Math.min(...starts));
 }
 
 export function Scoreboard({ date, initial }: { date: string; initial: ScoreboardResponse }) {

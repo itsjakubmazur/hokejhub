@@ -64,6 +64,7 @@ import { PlayerPhoto } from "./player-photo";
 import { ShareButton } from "./share-button";
 import { Card } from "./ui/card";
 import { useGoalFlash } from "./use-goal-flash";
+import { startPoll } from "@/lib/start-poll";
 
 const isLive = (g: Game) => g.status === "live" || g.status === "intermission";
 
@@ -78,7 +79,14 @@ export function GameCenter({ id, date, initial }: { id: string; date?: string; i
       return res.json();
     },
     initialData: initial,
-    refetchInterval: (q) => (q.state.data && isLive(q.state.data.game) ? 15_000 : false),
+    refetchInterval: (q) => {
+      const g = q.state.data?.game;
+      if (!g) return false;
+      if (isLive(g)) return 15_000;
+      // Not started: keep asking, so the page turns live by itself. A game a day overdue is a stale record.
+      const start = Date.parse(g.startAt);
+      return g.status === "scheduled" && start > Date.now() - 86_400_000 ? startPoll(start) : false;
+    },
   });
   const { game } = data;
   // An NHL game is listed under its North American date (tonight) and again the next Prague
