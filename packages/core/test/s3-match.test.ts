@@ -158,6 +158,30 @@ describe("match page shape while the game is on", () => {
     expect(at.teamStats).toEqual({});
   });
 
+  it("the starter's saves come from the shot feed while the line-up file has none", () => {
+    const blank = structuredClone(input.roster) as { rosters: Record<string, Record<string, Record<string, unknown>>> };
+    for (const t of Object.values(blank.rosters))
+      for (const [slot, p] of Object.entries(t)) if (slot.startsWith("1")) Object.assign(p, { saves: { total: 0 }, obtained: { total: 0 } });
+    const at = boxFromS3({ ...base, ...until(9999), roster: blank })!;
+    for (const side of ["home", "away"] as const) {
+      const real = all.goalies[side].find((g) => g.toiSeconds)!;
+      const got = at.goalies[side].filter((g) => g.toiSeconds);
+      expect(got.map((g) => g.player.id)).toEqual([real.player.id]);
+      expect(Math.abs(got[0]!.saves - real.saves)).toBeLessThanOrEqual(2);
+      expect(got[0]!.goalsAgainst).toBe(real.goalsAgainst);
+    }
+  });
+
+  it("no situation from a half-filled list of players on ice", () => {
+    const online = structuredClone(input.online);
+    const goal = online.comments.comment.find((c: { "@attributes": { label: string } }) => c["@attributes"].label === "goal");
+    const team = goal.details.on_field.opponent1;
+    for (const k of Object.keys(team)) if (/^player[3-9]$/.test(k)) delete team[k];
+    const at = boxFromS3({ ...base, ...until(9999), online })!;
+    expect(at.goals.find((g) => g.time === goal.time)!.situation).toBe("");
+    expect(at.goals.filter((g) => g.situation === "")).toHaveLength(1);
+  });
+
   it("is null while the files name nobody", () => {
     expect(boxFromS3({ ...base, playerStats: null, summary: null, roster: null, online: null, shots: null })).toBeNull();
   });

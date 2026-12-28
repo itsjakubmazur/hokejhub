@@ -12,7 +12,10 @@ export async function GET(request: Request, ctx: RouteContext<"/api/game/[id]">)
   const live = data.game.status === "live" || data.game.status === "intermission";
   // A response missing the DB extras (photos, insights) is degraded: never cache it for long.
   const degraded = data.game.leagueKey === "cz-elh" && data.box !== null && data.photos === null;
-  const maxAge = live || degraded ? 15 : data.game.status === "final" ? 600 : 60;
+  // Around the face-off the answer turns from "not started" to live: as short as a live one.
+  const toStart = Date.parse(data.game.startAt) - Date.now();
+  const starting = data.game.status === "scheduled" && toStart < 5 * 60_000 && toStart > -6 * 3_600_000;
+  const maxAge = live || degraded || starting ? 15 : data.game.status === "final" ? 600 : 60;
   return Response.json(data, {
     headers: { "server-timing": timing, "cache-control": `public, s-maxage=${maxAge}, stale-while-revalidate=${maxAge * 3}` },
   });
