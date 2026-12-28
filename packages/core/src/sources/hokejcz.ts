@@ -110,6 +110,13 @@ export interface HokejczMatch {
   penalties: HokejczPenalty[];
   skaters: { home: HokejczSkaterLine[]; away: HokejczSkaterLine[] };
   goalies: { home: HokejczGoalieLine[]; away: HokejczGoalieLine[] };
+  /** The best player of each team as announced in the arena; null until (or unless) published. */
+  bestPlayers: BestPlayers | null;
+}
+
+export interface BestPlayers {
+  home: HokejczPlayerRef | null;
+  away: HokejczPlayerRef | null;
 }
 
 const clean = (s: string | undefined | null) => (s ?? "").replace(/\s+/g, " ").trim();
@@ -300,6 +307,19 @@ export function parsePeriodString(text: string): { periods: [number, number][]; 
   return { periods, decidedIn: so ? "SO" : ot ? "OT" : "REG" };
 }
 
+/** "Nejlepší hráči utkání": one player of each team, home first, each with his team's short name. */
+function parseBestPlayers(root: HTMLElement, home: HokejczTeam, away: HokejczTeam): BestPlayers | null {
+  const best: BestPlayers = { home: null, away: null };
+  root.querySelectorAll(".box-bestplayer").forEach((el, i) => {
+    const name = clean(el.querySelector(".box-bestplayer__player")?.text);
+    if (!name) return;
+    const team = clean(el.querySelector(".box-bestplayer__team")?.text);
+    const side = team && team === home.shortName ? "home" : team && team === away.shortName ? "away" : i === 0 ? "home" : "away";
+    best[side] ??= { name, id: idFromHref(el.querySelector("a")?.getAttribute("href"), "hrac") };
+  });
+  return best.home || best.away ? best : null;
+}
+
 /** Parses a hokej.cz match page (`/zapas/{id}/`). Older matches may lack some sections. */
 export function parseHokejczMatch(html: string, id: number): HokejczMatch {
   const root = parse(html);
@@ -350,13 +370,15 @@ export function parseHokejczMatch(html: string, id: number): HokejczMatch {
     }
   }
 
+  const home = parseTeam(page.querySelector(".match-score .team-home"));
+  const away = parseTeam(page.querySelector(".match-score .team-visiting"));
   return {
     id,
     competition: headingItems[0] ?? null,
     startLocal: headingItems[1] ?? null,
     round: headingItems[2] ?? null,
-    home: parseTeam(page.querySelector(".match-score .team-home")),
-    away: parseTeam(page.querySelector(".match-score .team-visiting")),
+    home,
+    away,
     homeScore: int(scoreEl?.querySelector(".home")?.text),
     awayScore: int(scoreEl?.querySelector(".visiting")?.text),
     statusLabel: scoreMeta[0] ?? null,
@@ -374,6 +396,7 @@ export function parseHokejczMatch(html: string, id: number): HokejczMatch {
     penalties,
     skaters,
     goalies,
+    bestPlayers: parseBestPlayers(root, home, away),
   };
 }
 

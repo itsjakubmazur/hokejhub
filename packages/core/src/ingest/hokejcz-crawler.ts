@@ -341,6 +341,8 @@ export function processJob(j: Pick<CrawlJob, "kind" | "params">, html: string, s
         team_stats: Object.keys(m.teamStats).length ? m.teamStats : null,
         external: { hokejczId: m.id, stage: p.stage ?? null, seriesLabel: p.seriesLabel ?? null },
         updated_at: new Date().toISOString(),
+        // No key at all when the page has none: those read from the commentary stay.
+        ...(m.bestPlayers ? { best_player_ids: [m.bestPlayers.home, m.bestPlayers.away].map((b) => (b ? playerId(b) : null)) } : {}),
       });
 
       const players = new Map<string, Record<string, unknown>>();

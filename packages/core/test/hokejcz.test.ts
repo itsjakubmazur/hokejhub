@@ -7,6 +7,13 @@ const html = readFileSync(new URL("./fixtures/hokejcz-match.html", import.meta.u
 describe("hokej.cz match page", () => {
   const m = parseHokejczMatch(html, 2928291);
 
+  it("reads the announced best players, also from links with a query", () => {
+    expect(m.bestPlayers).toEqual({ home: { name: "Ondřej KACETL", id: 10362 }, away: { name: "Adam BRÍZGALA", id: 17213 } });
+    const other = readFileSync(new URL("./fixtures/hokejcz-match-2928362.html", import.meta.url), "utf8");
+    expect(parseHokejczMatch(other, 2928362).bestPlayers).toMatchObject({ home: { id: 10110308 }, away: { id: 14888 } });
+    expect(parseHokejczMatch(readFileSync(new URL("./fixtures/hokejcz-match-1996.html", import.meta.url), "utf8"), 1).bestPlayers).toBeNull();
+  });
+
   it("parses header", () => {
     expect(m).toMatchObject({
       competition: "Tipsport extraliga",

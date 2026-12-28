@@ -4,6 +4,7 @@
  * carries every goal (scorer, assists, players on ice) and penalty as data, not only as text.
  */
 import type { HokejczMatch, HokejczPlayerRef, HokejczTeam } from "../sources/hokejcz.ts";
+import { bestPlayersFromCommentary } from "./best-players.ts";
 import { processS3Match, type KnownPlayer } from "./s3-match.ts";
 
 type Json = Record<string, unknown>;
@@ -193,6 +194,8 @@ export function boxFromS3(input: S3BoxInput): HokejczMatch | null {
     }));
   };
 
+  const refsOf = (teamId: string) => [...of(r.rows.box_skater, teamId), ...of(r.rows.box_goalie, teamId)].map((b) => ref(b.player_id));
+
   return {
     id: input.hokejczId,
     competition: input.competition,
@@ -242,5 +245,6 @@ export function boxFromS3(input: S3BoxInput): HokejczMatch | null {
     }),
     skaters: statsReady ? { home: skaters(homeTeamId), away: skaters(awayTeamId) } : { home: [], away: [] },
     goalies: { home: goalies(homeTeamId), away: goalies(awayTeamId) },
+    bestPlayers: bestPlayersFromCommentary(input.online, refsOf(homeTeamId), refsOf(awayTeamId)),
   };
 }

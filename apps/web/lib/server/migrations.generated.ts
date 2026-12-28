@@ -91,5 +91,9 @@ export const MIGRATIONS: { name: string; sql: string }[] = [
   {
     "name": "20261022000000_crest_trinec_1994_v3.sql",
     "sql": "-- HC Železárny Třinec: a cleaner redraw after the club puck, supplied by the user.\nupdate team_season_logo set logo_url = '/crests/trinec-1994-v3.png'\nwhere team_id = 'hcz-11' and league_id = 'cz-elh' and season between 1994 and 1998;\n"
+  },
+  {
+    "name": "20261229000000_best_players.sql",
+    "sql": "-- The best player of each team as announced in the arena: [home player id, away player id].\n-- From the hokej.cz match page, else from the commentary written after the final siren.\nalter table game add column if not exists best_player_ids text[];\n"
   }
 ];

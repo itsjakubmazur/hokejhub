@@ -26,6 +26,7 @@ interface GameRow {
   capacity: number | null;
   venue: string | null;
   referees: string[] | null;
+  best_player_ids: (string | null)[] | null;
   team_stats: Record<string, [number, number]> | null;
   league_name: string | null;
 }
@@ -63,7 +64,7 @@ export async function matchFromDb(hczId: number): Promise<{ game: Game; box: Hok
   const [g] = await sql<GameRow>(
     `select g.id, g.start_at, g.status, g.status_label, g.home_team_id, g.away_team_id, g.home_name, g.away_name,
             g.home_score, g.away_score, g.periods, g.decided_in, g.series, g.round, g.attendance, g.capacity, g.venue,
-            g.referees, g.team_stats, l.name as league_name
+            g.referees, g.team_stats, g.best_player_ids, l.name as league_name
      from game g left join league l on l.id = g.league_id where g.id = $1`,
     [gameId],
   );
@@ -130,7 +131,7 @@ export async function matchFromDb(hczId: number): Promise<{ game: Game; box: Hok
   if (!skaters.length && !goalies.length) return { game, box: null };
 
   // Names of everyone the events mention.
-  const ids = new Set<string>();
+  const ids = new Set<string>((g.best_player_ids ?? []).filter((id) => id !== null));
   for (const e of events) {
     for (const id of e.player_ids ?? []) ids.add(id);
     for (const k of ["onIcePlus", "onIceMinus"]) for (const id of (e.payload?.[k] as string[] | undefined) ?? []) ids.add(id);
@@ -139,6 +140,7 @@ export async function matchFromDb(hczId: number): Promise<{ game: Game; box: Hok
     (ids.size ? await sql<{ id: string; name: string }>("select id, name from player where id = any($1)", [[...ids]]) : []).map((p) => [p.id, p.name]),
   );
   const ref = (id: string | null | undefined): HokejczPlayerRef => ({ name: (id && names.get(id)) || "", id: id ? numericId(id) : null });
+  const known = (id: string | null | undefined) => (id && names.has(id) ? ref(id) : null);
   const abbrevOf = (teamId: string | null) => (teamId === g.home_team_id ? home.abbrev : teamId === g.away_team_id ? away.abbrev : "");
   const side = (teamId: string) => (teamId === g.home_team_id ? "home" : "away");
 
@@ -190,6 +192,7 @@ export async function matchFromDb(hczId: number): Promise<{ game: Game; box: Hok
       })),
     skaters: { home: [], away: [] },
     goalies: { home: [], away: [] },
+    bestPlayers: g.best_player_ids ? { home: known(g.best_player_ids[0]), away: known(g.best_player_ids[1]) } : null,
   };
   for (const s of skaters) {
     box.skaters[side(s.team_id)].push({

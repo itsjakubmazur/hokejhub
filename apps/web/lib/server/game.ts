@@ -18,6 +18,7 @@ import {
   parseOnlajnyPlayerStats,
   parseOnlajnyRoster,
   parseOnlajnySummary,
+  bestPlayersFromCommentary,
   boxFromS3,
   type HokejczTeam,
   type KnownPlayer,
@@ -115,7 +116,20 @@ const cachedKnown = unstable_cache(
 
 /** Seconds a file of the game may be reused; the same for every reader of the file. */
 const detailTtl = (game: Game) => (game.status === "live" || game.status === "intermission" ? 20 : game.status === "final" ? 3600 : 300);
-const onlineTtl = (game: Game) => (game.status === "live" || game.status === "intermission" ? 10 : detailTtl(game));
+const onlineTtl = (game: Game) =>
+  game.status === "live" || game.status === "intermission" ? 10 : justEnded(game) ? Math.min(60, detailTtl(game)) : detailTtl(game);
+
+/** The commentator still writes a few minutes after the siren: result, best players, quotes. */
+export const justEnded = (game: Game) => game.status === "final" && Date.now() - Date.parse(game.startAt) < 5 * 3_600_000;
+
+/** Best players of a finished game the box score came without: from its commentary. */
+async function withBestPlayers(game: Game, box: HokejczMatch | null): Promise<HokejczMatch | null> {
+  const id = game.external.hokejczId;
+  if (!box || box.bestPlayers || !id || game.status !== "final" || Date.now() - Date.parse(game.startAt) > 7 * 86_400_000) return box;
+  const res = await fetchJson<unknown>(hokejczOnlineUrl(seasonOf(game.startAt), id), (j) => j, { revalidate: onlineTtl(game), notFoundIsEmpty: true, raw: true });
+  const refs = (side: "home" | "away") => [...box.skaters[side], ...box.goalies[side]].map((p) => p.player);
+  return { ...box, bestPlayers: bestPlayersFromCommentary(res.data, refs("home"), refs("away")) };
+}
 
 /** Goals, penalties, players and goalies of a running game from the files hokej.cz itself polls. */
 async function s3Box(game: Game, hczId: number, date: string): Promise<HokejczMatch | null> {
@@ -307,7 +321,7 @@ export async function getGameDetail(id: string, date?: string, t?: Timings): Pro
     sources.esports = board.sources.esports ?? "error";
     const game = board.games.find((g) => g.id === id);
     if (!game) return null;
-    const [{ liveOdds, bets }, box] = await Promise.all([timed(t, "extras", extras(game, sources)), timed(t, "hcz", hokejczBox(game, date, sources))]);
+    const [{ liveOdds, bets }, box] = await Promise.all([timed(t, "extras", extras(game, sources)), timed(t, "hcz", hokejczBox(game, date, sources).then((b) => withBestPlayers(game, b)))]);
     const clubs = box?.home.clubId ? null : await clubIdsFor(game, date).catch(() => null);
     const [details, links] = await Promise.all([timed(t, "details", czDetails(game, box, sources)), timed(t, "db", dbLinks(box, game, clubs, t))]);
     const teamCards = links.teamIds ? await timed(t, "table", elhTeamCards(links.teamIds.home, links.teamIds.away, game.startAt)).catch(() => null) : null;
@@ -336,7 +350,7 @@ export async function getGameDetail(id: string, date?: string, t?: Timings): Pro
       if (!game) return null;
       if (game.box) delete sources.hokejcz;
     }
-    const box = game.box;
+    const box = await withBestPlayers(game.game, game.box);
     const details = await czDetails(game.game, box, sources);
     const links = await dbLinks(box, game.game);
     const teamCards = links.teamIds ? await elhTeamCards(links.teamIds.home, links.teamIds.away, game.game.startAt).catch(() => null) : null;

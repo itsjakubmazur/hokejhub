@@ -83,8 +83,10 @@ export function GameCenter({ id, date, initial }: { id: string; date?: string; i
       const g = q.state.data?.game;
       if (!g) return false;
       if (isLive(g)) return 15_000;
-      // Not started: keep asking, so the page turns live by itself. A game a day overdue is a stale record.
       const start = Date.parse(g.startAt);
+      // Just ended: the best players and the last statistics are published minutes later.
+      if (g.status === "final") return q.state.data?.box && !q.state.data.box.bestPlayers && Date.now() - start < 5 * 3_600_000 ? 60_000 : false;
+      // Not started: keep asking, so the page turns live by itself. A game a day overdue is a stale record.
       return g.status === "scheduled" && start > Date.now() - 86_400_000 ? startPoll(start) : false;
     },
   });
@@ -510,7 +512,7 @@ function Overview({ data, day }: { data: GameDetailResponse; day: string }) {
             <ThreeStars stars={data.nhl.extras.threeStars} />
           </Card>
         ) : null}
-        {data.box ? (
+        {data.box?.bestPlayers ? (
           <Card title="Nejlepší hráči zápasu" icon={Award}>
             <BestPlayers box={data.box} photos={data.photos} />
           </Card>

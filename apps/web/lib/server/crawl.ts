@@ -1,6 +1,6 @@
 import { jobPath, processJob, seasonOfDate } from "@hokejhub/core";
 import { sql } from "./db";
-import { enqueue, ingestMatch, isUnavailable, writeRows } from "./ingest";
+import { fillBestPlayers, enqueue, ingestMatch, isUnavailable, writeRows } from "./ingest";
 import { refreshAfterIngest } from "./stats-refresh";
 import { supabaseAdmin } from "./supabase";
 
@@ -172,6 +172,10 @@ export async function runCrawl(budgetMs: number) {
   }
 
   if (!blocked) blocked = await completeFromPages(started + budgetMs - PAUSE_MS - 18_000, log);
+
+  await fillBestPlayers()
+    .then((n) => n && log.push({ key: "best-players", ok: true, info: `${n} games` }))
+    .catch((e) => console.error("[crawl] best players", e));
 
   // Precomputed statistics follow the writes: players of the games just stored, then Elo.
   const stats = log.some((l) => l.ok) ? await refreshAfterIngest().catch((e) => ({ error: e instanceof Error ? e.message : String(e) })) : null;
