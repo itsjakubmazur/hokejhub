@@ -41,7 +41,7 @@ export function normName(s: string): string {
 const slug = (s: string) => normName(s).replace(/ /g, "-");
 
 /** Levenshtein distance, for surnames spelled differently by two sources. */
-function editDistance(a: string, b: string): number {
+export function editDistance(a: string, b: string): number {
   if (Math.abs(a.length - b.length) > 2) return 3;
   let prev = Array.from({ length: b.length + 1 }, (_, i) => i);
   for (let i = 1; i <= a.length; i++) {

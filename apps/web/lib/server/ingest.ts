@@ -3,6 +3,7 @@ import {
   addDays,
   esportsUrls,
   feedScheduleRow,
+  bestPlayersFromCommentary,
   hokejczOnlineUrl,
   hokejczShotsUrl,
   INSERT_ONLY,
@@ -237,11 +238,44 @@ export async function ingestMatchFromS3(hczId: number): Promise<MatchIngest> {
   await writeRows(r.rows);
   await sql(
     `update game set team_stats = $2::jsonb, referees = coalesce($3::text[], referees),
+            best_player_ids = coalesce(best_player_ids, $5::text[]),
             external = coalesce(external, '{}'::jsonb) || $4::jsonb, updated_at = now()
      where id = $1`,
-    [gameId, JSON.stringify(r.game.team_stats), r.game.referees, JSON.stringify({ ...r.game.external, onlajnyId })],
+    [gameId, JSON.stringify(r.game.team_stats), r.game.referees, JSON.stringify({ ...r.game.external, onlajnyId }), await bestPlayerIds(gameId, online)],
   );
   return { final: true, source: "s3", unresolved: r.unresolved };
+}
+
+/** The announced best players of a stored game, read from its commentary: [home id, away id]. */
+async function bestPlayerIds(gameId: string, online: unknown): Promise<(string | null)[] | null> {
+  const rows = await sql<{ id: string; name: string; home: boolean }>(
+    `select p.id, p.name, b.team_id = g.home_team_id as home
+     from (select game_id, team_id, player_id from box_skater where game_id = $1
+           union select game_id, team_id, player_id from box_goalie where game_id = $1) b
+     join game g on g.id = b.game_id join player p on p.id = b.player_id`,
+    [gameId],
+  );
+  const refs = (home: boolean) => rows.filter((r) => r.home === home).map((r) => ({ name: r.name, id: null, key: r.id }));
+  const best = bestPlayersFromCommentary(online, refs(true), refs(false));
+  return best ? [best.home, best.away].map((b) => (b as { key?: string } | null)?.key ?? null) : null;
+}
+
+/** Commentators name the best players minutes after the siren, often after the game was stored. */
+export async function fillBestPlayers(): Promise<number> {
+  const games = await sql<{ id: string; start_at: string }>(
+    `select id, start_at from game where league_id = 'cz-elh' and status = 'final' and id like 'hcz-%' and best_player_ids is null
+       and start_at > now() - interval '4 days' order by start_at desc limit 30`,
+  );
+  let filled = 0;
+  for (const g of games) {
+    const iso = new Date(g.start_at).toISOString();
+    const res = await fetch(hokejczOnlineUrl(seasonOf(iso), Number(g.id.slice(4))), { cache: "no-store", signal: AbortSignal.timeout(15_000) }).catch(() => null);
+    const ids = res?.ok ? await bestPlayerIds(g.id, await res.json().catch(() => null)) : null;
+    if (!ids) continue;
+    await sql("update game set best_player_ids = $2::text[] where id = $1 and best_player_ids is null", [g.id, ids]);
+    filled++;
+  }
+  return filled;
 }
 
 const seasonOf = (iso: string) => {

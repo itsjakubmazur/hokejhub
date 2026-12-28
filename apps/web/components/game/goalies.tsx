@@ -166,34 +166,20 @@ export function GoalieDuel({
   );
 }
 
-/** One standout per team: the skater with the best line, or the goalie when he stole the show. */
+/** The best player of each team as announced in the arena, with his numbers from the game. */
 export function BestPlayers({ box, photos }: { box: HokejczMatch; photos: Record<string, string> | null }) {
-  const pick = (side: "home" | "away") => {
-    const skaters = box.skaters[side].map((s) => ({
-      rating: s.goals * 1.0 + s.assists * 0.7 + s.shots * 0.08 + s.plusMinus * 0.15,
-      id: s.player.id ? `hcz-${s.player.id}` : null,
-      name: niceName(s.player.name),
-      number: s.number,
-      sub: s.position === "O" || s.position === "D" ? "obránce" : "útočník",
-      value: `${s.goals}+${s.assists}`,
-    }));
-    const goalies = box.goalies[side]
-      .filter((g) => (g.toiSeconds ?? 0) >= 2400 && g.saves + g.goalsAgainst > 0)
-      .map((g) => {
-        const sv = g.saves / (g.saves + g.goalsAgainst);
-        return {
-          rating: (sv - 0.9) * 40 + g.saves * 0.03 + (g.goalsAgainst === 0 ? 1.5 : 0),
-          id: g.player.id ? `hcz-${g.player.id}` : null,
-          name: niceName(g.player.name),
-          number: g.number,
-          sub: "brankář",
-          value: pct(sv),
-        };
-      });
-    const best = [...skaters, ...goalies].sort((x, y) => y.rating - x.rating)[0];
-    return best ? { ...best, photo: best.id ? (photos?.[best.id] ?? null) : null } : null;
+  const card = (side: "home" | "away") => {
+    const best = box.bestPlayers?.[side];
+    if (!best) return null;
+    const same = (p: { id: number | null; name: string }) => (best.id ? p.id === best.id : p.name === best.name);
+    const id = best.id ? `hcz-${best.id}` : null;
+    const base = { id, name: niceName(best.name), photo: id ? (photos?.[id] ?? null) : null };
+    const g = box.goalies[side].find((x) => same(x.player));
+    if (g) return { ...base, number: g.number, sub: "brankář", value: g.saves + g.goalsAgainst > 0 ? pct(g.saves / (g.saves + g.goalsAgainst)) : "" };
+    const s = box.skaters[side].find((x) => same(x.player));
+    return { ...base, number: s?.number ?? null, sub: !s ? "" : s.position === "O" || s.position === "D" ? "obránce" : "útočník", value: s ? `${s.goals}+${s.assists}` : "" };
   };
-  return <Duel home={pick("home")} away={pick("away")} />;
+  return <Duel home={card("home")} away={card("away")} />;
 }
 
 /** Crowd, fill rate, venue and officials. */

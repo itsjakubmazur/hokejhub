@@ -1,4 +1,4 @@
-import { getGameDetail, type Timings } from "@/lib/server/game";
+import { getGameDetail, justEnded, type Timings } from "@/lib/server/game";
 
 export async function GET(request: Request, ctx: RouteContext<"/api/game/[id]">) {
   const { id } = await ctx.params;
@@ -15,7 +15,7 @@ export async function GET(request: Request, ctx: RouteContext<"/api/game/[id]">)
   // Around the face-off the answer turns from "not started" to live: as short as a live one.
   const toStart = Date.parse(data.game.startAt) - Date.now();
   const starting = data.game.status === "scheduled" && toStart < 5 * 60_000 && toStart > -6 * 3_600_000;
-  const maxAge = live || degraded || starting ? 15 : data.game.status === "final" ? 600 : 60;
+  const maxAge = live || degraded || starting ? 15 : justEnded(data.game) ? 60 : data.game.status === "final" ? 600 : 60;
   return Response.json(data, {
     headers: { "server-timing": timing, "cache-control": `public, s-maxage=${maxAge}, stale-while-revalidate=${maxAge * 3}` },
   });
